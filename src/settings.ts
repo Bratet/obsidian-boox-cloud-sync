@@ -92,25 +92,6 @@ export class BooxSettingTab extends PluginSettingTab {
           setting.addButton(b => b.setButtonText("View logs").onClick(() => this.plugin.showSyncHistory()));
         } },
       ] },
-      // Shown on every device: the paths are on the BOOX tablet, and vault sync
-      // carries them there when it copies plugin settings.
-      { type: "group", heading: "BOOX folders on the tablet", visible: () => s.source === "tablet", items: [
-        { name: "This device", searchable: false, render: setting => {
-          setting.setDesc("Checking what this device can see…");
-          void this.plugin.checkTabletDevice().then(({ ok, message }) => {
-            setting.setDesc(message);
-            setting.settingEl.toggleClass("boox-warning", !ok);
-          });
-        } },
-        { name: "Where the plugin looks", searchable: false, desc: `Change these only if your BOOX device keeps its files elsewhere. Folders are relative to the BOOX data folder unless they start with "/". In database names, {account} stands for your BOOX account ID (share_user when signed out).` },
-        text("tabletRoot", "BOOX data folder", `Default: ${DEFAULT_LAYOUT.root}`, v => { if (!isTabletRoot(v)) throw new Error(`Enter an absolute folder path such as ${DEFAULT_LAYOUT.root}, without a trailing slash or ".." segments.`); }),
-        tabletFolder("tabletDatabases", "Database folder", DEFAULT_LAYOUT.databases),
-        tabletDatabase("tabletNotes", "Notes database", DEFAULT_LAYOUT.notes),
-        tabletDatabase("tabletCalendar", "Calendar memo database", DEFAULT_LAYOUT.calendar),
-        tabletDatabase("tabletLibrary", "Library database (books and highlights)", DEFAULT_LAYOUT.library),
-        tabletFolder("tabletDocuments", "Handwriting page folder", DEFAULT_LAYOUT.documents),
-        tabletFolder("tabletPoints", "Handwriting stroke folder", DEFAULT_LAYOUT.points),
-      ] },
       { type: "group", heading: "Sync", items: [
         { name: "Sync folder", desc: "Vault folder for BOOX content. Changing it starts a separate mirror; existing files stay in the old folder.",
           control: { type: "folder", key: "syncFolder", disabled: syncing, validate: check(v => { if (!safeFolder(v, this.app.vault.configDir)) throw new Error("Choose a non-empty sync folder."); }) } },
@@ -144,6 +125,25 @@ export class BooxSettingTab extends PluginSettingTab {
           control: { type: "dropdown", key: "exportFormat", options: { pdf: "PDF document", png: "PNG pages" }, defaultValue: "pdf", disabled: syncing } },
         { name: "Highlight block template", desc: "Leave empty for quote callouts. Use {quote}, {note}, {chapter}, {page}, {id}; one block per highlight.",
           control: { type: "textarea", key: "highlightTemplate", rows: 5 } },
+      ] },
+      // Shown on every device: the paths are on the BOOX tablet, and vault sync
+      // carries them there when it copies plugin settings.
+      { type: "group", heading: "BOOX folders on the tablet", visible: () => s.source === "tablet", items: [
+        { name: "This device", searchable: false, render: setting => {
+          setting.setDesc("Checking what this device can see…");
+          void this.plugin.checkTabletDevice().then(({ ok, message }) => {
+            setting.setDesc(message);
+            setting.settingEl.toggleClass("boox-warning", !ok);
+          });
+        } },
+        { name: "Where the plugin looks", searchable: false, desc: `Change these only if your BOOX device keeps its files elsewhere. Folders are relative to the BOOX data folder unless they start with "/". In database names, {account} stands for your BOOX account ID (share_user when signed out).` },
+        text("tabletRoot", "BOOX data folder", `Default: ${DEFAULT_LAYOUT.root}`, v => { if (!isTabletRoot(v)) throw new Error(`Enter an absolute folder path such as ${DEFAULT_LAYOUT.root}, without a trailing slash or ".." segments.`); }),
+        tabletFolder("tabletDatabases", "Database folder", DEFAULT_LAYOUT.databases),
+        tabletDatabase("tabletNotes", "Notes database", DEFAULT_LAYOUT.notes),
+        tabletDatabase("tabletCalendar", "Calendar memo database", DEFAULT_LAYOUT.calendar),
+        tabletDatabase("tabletLibrary", "Library database (books and highlights)", DEFAULT_LAYOUT.library),
+        tabletFolder("tabletDocuments", "Handwriting page folder", DEFAULT_LAYOUT.documents),
+        tabletFolder("tabletPoints", "Handwriting stroke folder", DEFAULT_LAYOUT.points),
       ] },
     ];
   }
