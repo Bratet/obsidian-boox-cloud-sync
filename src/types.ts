@@ -85,6 +85,8 @@ export interface BooxSettings {
   // "cloud" reads the BOOX cloud; "tablet" reads the BOOX files of the
   // Android tablet Obsidian runs on.
   source?: "cloud" | "tablet";
+  // Folder where the BOOX apps keep notes on the tablet (tablet source).
+  tabletRoot?: string;
   region?: string;
   account: { uid: string | null; email: string | null } | null;
   syncFolder: string;

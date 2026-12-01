@@ -72,6 +72,8 @@ Requires Obsidian 1.13.0 or newer. Older Obsidian versions are offered release 1
 
 The plugin reads the tablet when Obsidian starts, every sync interval, and whenever Obsidian comes back to the foreground.
 
+It looks for the BOOX files in `/storage/emulated/0/.ksync`. If your tablet keeps them elsewhere, set **BOOX data folder** in the plugin settings; tablet diagnostics show what Obsidian finds in that folder.
+
 Run it on the tablet only. If your vault sync also copies plugins and their settings to your other devices (Obsidian Sync does), the plugin stays idle on them: computers never read the tablet source, and an Android phone without BOOX notes skips it quietly (only **Sync now** reports why). The exports arrive through vault sync. Don't change the source on another device: the change syncs back to the tablet.
 
 ## Set up: BOOX cloud

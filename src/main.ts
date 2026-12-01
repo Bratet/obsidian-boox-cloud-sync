@@ -3,7 +3,7 @@ import { parseSession, type Session } from "./credentials";
 import { safeFolder } from "./paths";
 import type { BooxSettings, Manifest } from "./types";
 import { BooxClient, type HttpTransport } from "./client";
-import { TabletSource, TabletUnavailableError, type TabletFiles } from "./tablet";
+import { TABLET_ROOT, TabletSource, TabletUnavailableError, type TabletFiles } from "./tablet";
 import { tabletReport } from "./tablet-report";
 import { SyncHistory, type SyncRun } from "./sync-history";
 import { SyncLogModal } from "./sync-log-modal";
@@ -145,7 +145,7 @@ export default class BooxSyncPlugin extends Plugin {
     const progress = (message: string) => { this.status = message; this.log(message); };
     if (this.settings.source === "tablet") {
       if (!Platform.isAndroidApp) throw new Error(TABLET_ELSEWHERE);
-      return new TabletSource(capacitorFiles(), progress, uids => uids.sort().forEach((uid, i) => this.hidden.set(uid, `account-${i + 1}`)));
+      return new TabletSource(capacitorFiles(), progress, uids => uids.sort().forEach((uid, i) => this.hidden.set(uid, `account-${i + 1}`)), this.settings.tabletRoot ?? TABLET_ROOT);
     }
     if (!this.session) throw new Error(NOT_CONNECTED);
     return new BooxClient(this.session.region, this.transport, this.session.token, progress);
@@ -177,7 +177,7 @@ export default class BooxSyncPlugin extends Plugin {
     this.history.add(run, "Reading what Obsidian can see of the BOOX files in .ksync…");
     try {
       await this.saveHistoryOrWarn();
-      const report = await tabletReport(capacitorFiles(), { obsidian: apiVersion, plugin: `${this.manifest.id} ${this.manifest.version}` });
+      const report = await tabletReport(capacitorFiles(), { obsidian: apiVersion, plugin: `${this.manifest.id} ${this.manifest.version}` }, this.settings.tabletRoot ?? TABLET_ROOT);
       this.history.add(run, report);
       this.history.finish(run, report.includes("Sync would fail:") ? "error" : "success");
     } catch (e: unknown) {

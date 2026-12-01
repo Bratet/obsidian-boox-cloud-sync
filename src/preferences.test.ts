@@ -25,4 +25,9 @@ describe("preference restoration", () => {
     expect(restorePreferences({ source: "other" }).settings.source).toBe("cloud");
     expect(restorePreferences({ source: "tablet" }).settings.source).toBe("tablet");
   });
+  it("keeps a valid BOOX data folder and replaces an unusable one with the default", () => {
+    expect(restorePreferences({ tabletRoot: "/storage/emulated/10/.ksync" }).settings.tabletRoot).toBe("/storage/emulated/10/.ksync");
+    for (const tabletRoot of ["", "relative/.ksync", "/storage/../etc", "/storage/emulated/0/.ksync/", 7])
+      expect(restorePreferences({ tabletRoot }).settings.tabletRoot).toBe(DEFAULT_SETTINGS.tabletRoot);
+  });
 });

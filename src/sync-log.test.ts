@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Platform, type App, type PluginManifest } from "obsidian";
+import type * as TabletModule from "./tablet";
 const mocks = vi.hoisted(() => {
   const saved: unknown = undefined;
   return { saved, files: new Map<string, string>(), sources: vi.fn<() => Promise<unknown>>(), report: vi.fn(), write: vi.fn<(path: string, data: string) => Promise<void>>(), create: vi.fn() };
@@ -14,7 +15,8 @@ vi.mock("obsidian", () => ({
   Platform: { isAndroidApp: true }, requestUrl: vi.fn(), apiVersion: "1.13.0",
 }));
 const ACCOUNT = "5f3e9a1c7d";
-vi.mock("./tablet", () => ({
+vi.mock("./tablet", async importOriginal => ({
+  ...await importOriginal<typeof TabletModule>(),
   TabletUnavailableError: class extends Error {},
   TabletSource: class {
     constructor(_files: unknown, private progress: (message: string) => void, private onAccounts: (uids: string[]) => void) {}
