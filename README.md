@@ -59,7 +59,7 @@ The plugin reads your notes from one of two places. Pick it under **Settings →
 
 In Obsidian, open **Settings → Community plugins → Browse**, search for **BOOX Notes Sync**, then install and enable it.
 
-To install by hand, download `main.js` and `manifest.json` from the [latest release](https://github.com/Bratet/obsidian-boox-cloud-sync/releases/latest) into `<your vault>/.obsidian/plugins/boox-cloud-sync/`, then enable the plugin under **Community plugins**.
+To install by hand, download `main.js`, `manifest.json` and `styles.css` from the [latest release](https://github.com/Bratet/obsidian-boox-cloud-sync/releases/latest) into `<your vault>/.obsidian/plugins/boox-cloud-sync/`, then enable the plugin under **Community plugins**.
 
 Requires Obsidian 1.13.0 or newer. Older Obsidian versions are offered release 1.0.1.
 
@@ -125,6 +125,20 @@ Changes to names and formats apply at the next sync, and unchanged files move to
 - Failed downloads, incomplete cloud listings and damaged handwriting stop that item instead of producing an empty or partial export. All pages of an item are ready before its file is replaced, and each finished item is recorded before the next one starts.
 - Vault sync doesn't copy `.boox-sync.json`, so a device syncing for the first time finds earlier exports it hasn't recorded. It takes over a PDF at an export path only if this plugin produced it (PDF producer `BOOX Sync`), and copies the original to `<sync folder>/.boox-sync-replaced/<time>/` first. Any other file at that path is kept and reported.
 
+## Troubleshooting
+
+**This tablet** reports why it can't read your notes in **Settings → BOOX Notes Sync → Sync status** and in the sync history:
+
+| Message starts with | What to do |
+| --- | --- |
+| This device shows no BOOX note databases in `…/.ksync/couch` | Give Obsidian **All files access** in Android settings, open the BOOX Notes app once, then sync again. |
+| Obsidian can list the BOOX note databases … but cannot see the db.sqlite3 file | **All files access** is probably missing or was revoked. Turn it off and on again, restart Obsidian, then sync again. |
+| None of the … entries in `…/.ksync/couch` is a BOOX note database | Your firmware may store notes differently. Run tablet diagnostics (below) and [open an issue](https://github.com/Bratet/obsidian-boox-cloud-sync/issues) with the result. |
+
+Open **Settings → BOOX Notes Sync → Sync history → View logs**, or run **View sync history**, to inspect timestamped progress and errors for tablet and cloud syncs. The last 20 runs are saved in `sync-history.json` in the plugin's folder, separate from its settings: Obsidian Sync doesn't copy that file, so each device keeps its own history. Each run keeps its latest 300 lines, up to 64,000 characters. Automatic syncs that can't run on a device (the tablet source on a computer, for example) record nothing; **Sync now** records why it skipped. Use **Copy log** to share a run or **Clear history** to remove saved logs. Account IDs are replaced with `account-1`, `[account]` and so on, but logs can contain note titles and file paths: review them before sharing. Other sync tools and backups that copy the whole plugin folder may copy this history.
+
+On Android, **Run tablet diagnostics** in the history window lists what Obsidian can see in `.ksync`: file and table names, sizes, document counts and field names, with recognized account IDs replaced. It does not create a vault note. [Open an issue](https://github.com/Bratet/obsidian-boox-cloud-sync/issues) with the reviewed log, your BOOX model and firmware version (**Settings → About**), and whether you are signed in to a BOOX account.
+
 ## Privacy and network use
 
 - **This tablet**: no network requests. The plugin reads the BOOX apps' files in the tablet's `.ksync` folder, outside the vault. That is why it needs Android's **All files access**.
@@ -149,7 +163,7 @@ The smoke test uses Microsoft Edge by default. Set `BOOX_TEST_BROWSER=chrome` or
 
 `src/__fixtures__/handwriting.json` is synthetic and contains no user data.
 
-Pushing a tag that equals the `manifest.json` version runs `.github/workflows/release.yml`, which tests, builds and publishes `main.js` and `manifest.json` as a GitHub release.
+Pushing a tag that equals the `manifest.json` version runs `.github/workflows/release.yml`, which lints, tests, builds and publishes `main.js`, `manifest.json` and `styles.css` as a GitHub release.
 
 ### Tested with
 

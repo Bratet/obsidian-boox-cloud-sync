@@ -50,84 +50,117 @@ export class BooxClient {
   private pendingBlobs = new Map<string, Promise<ArrayBuffer>>();
   private blobBytes = 0;
   constructor(region: string, private transport: HttpTransport, private token = "", private progress: (message: string) => void = () => {}) {
-    if (!HOSTS[region]) throw new Error("Choose a supported BOOX region.");
+    if (!HOSTS[region]) throw new Error(`Unsupported BOOX region. Choose one of: ${Object.keys(HOSTS).join(", ")}.`);
     this.host = HOSTS[region];
   }
-  private async request(req: HttpRequest): Promise<HttpResponse> {
+  // `what` names the operation for error messages, e.g. "reading your BOOX account".
+  private async request(req: HttpRequest, what: string): Promise<HttpResponse> {
     for (let attempt = 0; ; attempt++) {
       let timer: number | undefined;
       // requestUrl has no cancellation API. Bound our wait; a late transport
       // response is ignored and cannot enter the blob cache after this fails.
       const r = await Promise.race([
-        this.transport(req),
-        new Promise<never>((_, reject) => { timer = window.setTimeout(() => reject(new Error("BOOX request timed out after two minutes. Try syncing again.")), REQUEST_TIMEOUT_MS); }),
+        this.transport(req).catch((e: unknown) => {
+          const detail = (e instanceof Error ? e.message : String(e)).replace(/\.$/, "");
+          throw new Error(`Could not reach BOOX while ${what}: ${detail}. Check your internet connection, then try again.`);
+        }),
+        new Promise<never>((_, reject) => { timer = window.setTimeout(() => reject(new Error(`BOOX request timed out after two minutes while ${what}. Check your internet connection, then try again.`)), REQUEST_TIMEOUT_MS); }),
       ]).finally(() => window.clearTimeout(timer));
       if (req.method === "GET" && [429, 502, 503, 504].includes(r.status) && attempt < 2) {
         await new Promise(resolve => window.setTimeout(resolve, 500 * (attempt + 1))); continue;
       }
-      if (r.status < 200 || r.status >= 300) throw new BooxApiError(r.status,
-        r.status === 401 ? "BOOX session expired. Connect again in settings." : `BOOX request failed (${r.status}). Try syncing again.`);
+      if (r.status < 200 || r.status >= 300) throw new BooxApiError(r.status, this.failure(r.status, req, what));
       return r;
     }
   }
-  private async api<T = unknown>(path: string, body?: object): Promise<{ data: T; result_code?: unknown }> {
+  private failure(status: number, req: HttpRequest, what: string): string {
+    const storage = !req.url.startsWith(`https://${this.host}/`);
+    const service = storage ? "BOOX cloud storage" : "BOOX";
+    if (status === 401 && !storage && req.headers.Authorization)
+      return `Your BOOX login expired or was revoked (HTTP 401) while ${what}. Connect your BOOX account again in settings.`;
+    if (status === 401 || status === 403) {
+      if (storage) return `BOOX cloud storage refused access (HTTP ${status}) while ${what}. Try syncing again; if this keeps happening, connect your BOOX account again in settings.`;
+      if (req.headers.Authorization || req.headers.Cookie) return `BOOX refused access (HTTP ${status}) while ${what}. Try again later; if this keeps happening, connect your BOOX account again in settings.`;
+      return `BOOX refused the request (HTTP ${status}) while ${what}. Check your email address, code, and region, then try again.`;
+    }
+    if (status === 404) return storage
+      ? `BOOX cloud storage has no file at this location (HTTP 404) while ${what}. It may have been deleted on BOOX; sync again to refresh the file list.`
+      : `BOOX did not recognize the request (HTTP 404) while ${what}. Check that the selected region matches your account.`;
+    if (status === 429) return `${service} is limiting requests (HTTP 429) while ${what}. Wait a few minutes, then try again.`;
+    if (status >= 500) return `${service} had a server error (HTTP ${status}) while ${what}. This is usually temporary; try again later.`;
+    return `${service} returned an unexpected response (HTTP ${status}) while ${what}. Try again later.`;
+  }
+  private async api<T = unknown>(path: string, what: string, body?: object, rejected?: string): Promise<{ data: T; result_code?: unknown }> {
     const r = await this.request({ url: `https://${this.host}/api/1/${path}`, method: body ? "POST" : "GET",
       headers: { ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}), ...(body ? { "Content-Type": "application/json;charset=utf-8" } : {}) },
-      body: body ? JSON.stringify(body) : undefined });
-    let parsed: unknown; try { parsed = JSON.parse(r.text); } catch { throw new Error("BOOX returned an unreadable response. Try again later."); }
+      body: body ? JSON.stringify(body) : undefined }, what);
+    let parsed: unknown;
+    try { parsed = JSON.parse(r.text); } catch { throw new Error(`BOOX returned an unreadable response while ${what}. Try again later.`); }
     const value = parsed as { data: T; result_code?: unknown };
-    if (!value || (value.result_code != null && value.result_code !== 0)) throw new BooxApiError(r.status, "BOOX rejected the request. Check your region and verification code, or try again later.");
+    if (!value || (value.result_code != null && value.result_code !== 0)) {
+      // Only a numeric result code is shown; the upstream body may contain private data.
+      const code = typeof value?.result_code === "number" ? ` (BOOX code ${value.result_code})` : "";
+      throw new BooxApiError(r.status, rejected ? `${rejected}${code}.`
+        : `BOOX rejected the request while ${what}${code}. Try again later; if this keeps happening, connect your BOOX account again in settings.`);
+    }
     return value;
   }
   async sendCode(email: string): Promise<void> {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter your BOOX account email.");
-    try { await this.api("users/sendVerifyCode", { mobi: email }); }
-    catch (e) { if (e instanceof BooxApiError && [404, 405].includes(e.status)) await this.api("users/sendMobileCode", { mobi: email }); else throw e; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid BOOX account email address.");
+    const what = "requesting a verification code";
+    const rejected = "BOOX rejected the request to send a verification code. Check the email address and region, then try again";
+    try { await this.api("users/sendVerifyCode", what, { mobi: email }, rejected); }
+    catch (e) { if (e instanceof BooxApiError && [404, 405].includes(e.status)) await this.api("users/sendMobileCode", what, { mobi: email }, rejected); else throw e; }
   }
   async login(email: string, code: string, region: string): Promise<Session> {
     if (!/^\d{6}$/.test(code)) throw new Error("Enter the six-digit code from your email.");
-    const response = await this.api<{ token: string }>("users/signupByPhoneOrEmail", { mobi: email, code });
-    if (!response.data?.token) throw new Error("BOOX did not return a session. Request a new code.");
+    const response = await this.api<{ token: string }>("users/signupByPhoneOrEmail", "verifying the code", { mobi: email, code },
+      "BOOX rejected the verification code. Check that the code is current and the region matches your account, or request a new code");
+    if (!response.data?.token) throw new Error("BOOX accepted the code but did not return a login session. Request a new code and try again.");
     this.token = response.data.token;
     const account = await this.me();
     return { region, email, uid: String(account.uid), token: this.token };
   }
   async me(): Promise<{ uid: string; email?: string }> {
-    const result = (await this.api<{ uid: string; email?: string }>("users/me")).data;
-    if (!result?.uid) throw new Error("BOOX did not return an account ID.");
+    const result = (await this.api<{ uid: string; email?: string }>("users/me", "reading your BOOX account")).data;
+    if (!result?.uid) throw new Error("BOOX did not return an account ID while reading your BOOX account. Try again later; if this keeps happening, connect your BOOX account again in settings.");
     this.uid = String(result.uid); return result;
   }
-  private async channel(suffix: string): Promise<CloudDoc[]> {
+  private async channel(kind: string, suffix: string): Promise<CloudDoc[]> {
     const docs = new Map<string, CloudDoc>(); let since = "0";
+    const stopped = "sync stopped before changing local files";
     for (;;) {
       if (!this.cookie) {
-        const data = (await this.api<{ session_id: string; cookie_name?: string }>("users/syncToken")).data;
-        if (!data?.session_id || !/^[\w-]+$/.test(data.cookie_name || "SyncGatewaySession") || /[\r\n;]/.test(data.session_id)) throw new Error("Invalid BOOX sync session.");
+        const data = (await this.api<{ session_id: string; cookie_name?: string }>("users/syncToken", "starting a BOOX sync session")).data;
+        if (!data?.session_id || !/^[\w-]+$/.test(data.cookie_name || "SyncGatewaySession") || /[\r\n;]/.test(data.session_id))
+          throw new Error("BOOX returned an invalid sync session. Try syncing again; if this keeps happening, connect your BOOX account again in settings.");
         this.cookie = `${data.cookie_name || "SyncGatewaySession"}=${data.session_id}`;
       }
       const q = new URLSearchParams({ filter: "sync_gateway/bychannel", channels: `${this.uid}-${suffix}`, include_docs: "true", style: "all_docs", since, limit: "1000" });
       const req = { url: `https://${this.host}/neocloud/_changes?${q}`, method: "GET", headers: { Cookie: this.cookie, Accept: "application/json" } };
       let r;
-      try { r = await this.request(req); } catch (e) {
+      try { r = await this.request(req, `reading BOOX ${kind}`); } catch (e) {
         if (!(e instanceof BooxApiError) || e.status !== 401) throw e;
-        this.cookie = ""; throw new Error("BOOX sync session expired. Retry sync to refresh it.");
+        this.cookie = "";
+        throw new Error(`BOOX rejected the sync session (HTTP 401) while reading BOOX ${kind}. Sync again to start a new session; if this keeps happening, connect your BOOX account again in settings.`);
       }
-      const parsed: unknown = JSON.parse(r.text);
+      let parsed: unknown;
+      try { parsed = JSON.parse(r.text); } catch { throw new Error(`BOOX returned an unreadable ${kind} change feed; ${stopped}. Try again later.`); }
       const data = parsed as ChangeFeed;
-      if (!Array.isArray(data.results) || data.last_seq == null) throw new Error("Incomplete BOOX change feed; sync stopped to protect local files.");
+      if (!Array.isArray(data?.results) || data.last_seq == null) throw new Error(`BOOX returned an incomplete ${kind} change feed; ${stopped}. Try again later.`);
       for (const row of data.results) {
         const id = row.id || row.doc?._id;
-        if (!id) throw new Error("Invalid BOOX change record.");
+        if (!id) throw new Error(`BOOX returned a ${kind} change without a document ID; ${stopped}. Try again later.`);
         // Sync Gateway emits principal/access changes with no document or revisions.
         // They advance the sequence but are not missing user content.
         if (/^_(user|role)\//.test(id) && !row.doc && Array.isArray(row.changes) && row.changes.length === 0) continue;
         if (row.deleted || row.removed || row.doc?._deleted) docs.delete(id);
         else if (row.doc) docs.set(id, row.doc);
-        else throw new Error("BOOX omitted a document; sync stopped to protect local files.");
+        else throw new Error(`BOOX returned a ${kind} change for document ${id} without its contents; ${stopped}. Try again later.`);
       }
       if (data.results.length < 1000) break;
       const next = String(data.last_seq);
-      if (next === since) throw new Error("BOOX change feed did not advance.");
+      if (next === since) throw new Error(`BOOX ${kind} change feed stopped advancing at sequence ${since}; sync stopped to avoid an endless loop. Try again later.`);
       since = next;
     }
     return [...docs.values()];
@@ -135,49 +168,55 @@ export class BooxClient {
   private async storageCredentials(): Promise<StorageCredentials> {
     if (this.credentials && this.credentials.until > Date.now()) return this.credentials;
     if (!this.credentialsLoading) {
-      this.credentialsLoading = Promise.all([this.api<StorageCredentials["buckets"]>("config/buckets"), this.api<StorageCredentials["sts"]>("config/stss")])
+      this.credentialsLoading = Promise.all([
+        this.api<StorageCredentials["buckets"]>("config/buckets", "loading BOOX cloud storage settings"),
+        this.api<StorageCredentials["sts"]>("config/stss", "loading BOOX cloud storage access"),
+      ])
         .then(([buckets, sts]) => this.credentials = { buckets: buckets.data, sts: sts.data, until: Date.now() + 25 * 60_000 })
         .finally(() => { this.credentialsLoading = null; });
     }
     return this.credentialsLoading;
   }
-  private async oss(key: string, query = "", logicalBucket = "onyx-cloud", refresh = true): Promise<HttpResponse> {
+  private async oss(key: string, what: string, query = "", logicalBucket = "onyx-cloud", refresh = true): Promise<HttpResponse> {
     const credentials = await this.storageCredentials();
     const { buckets, sts } = credentials;
     const info = buckets?.[logicalBucket];
-    if (!info?.bucket || !info?.aliEndpoint || !sts?.AccessKeySecret || !sts?.SecurityToken) throw new Error("BOOX storage configuration is incomplete.");
+    if (!info?.bucket || !info?.aliEndpoint || !sts?.AccessKeySecret || !sts?.SecurityToken)
+      throw new Error(`BOOX returned incomplete cloud storage settings for bucket "${logicalBucket}" while ${what}. Try again later.`);
     const endpoint = String(info.aliEndpoint).replace(/^https?:\/\//, "").replace(/\/$/, "");
-    if (!/^[a-z0-9.-]+\.aliyuncs\.com$/i.test(endpoint) || !/^[a-z0-9-]+$/.test(info.bucket)) throw new Error("Unrecognized BOOX storage endpoint.");
+    if (!/^[a-z0-9.-]+\.aliyuncs\.com$/i.test(endpoint) || !/^[a-z0-9-]+$/.test(info.bucket))
+      throw new Error(`BOOX returned an unrecognized cloud storage address (${endpoint.slice(0, 100)}) while ${what}; sync stopped before sending storage credentials to it.`);
     const date = new Date().toUTCString();
     const signature = await ossSignature(sts.AccessKeySecret, info.bucket, key, date, sts.SecurityToken);
     try {
       return await this.request({ url: `https://${info.bucket}.${endpoint}/${encodeKey(key)}${query ? `?${query}` : ""}`, method: "GET",
-        headers: { Date: date, "x-oss-security-token": sts.SecurityToken, Authorization: `OSS ${sts.AccessKeyId}:${signature}` } });
+        headers: { Date: date, "x-oss-security-token": sts.SecurityToken, Authorization: `OSS ${sts.AccessKeyId}:${signature}` } }, what);
     } catch (e) {
       if (refresh && e instanceof BooxApiError && e.status === 403) {
         if (this.credentials === credentials) this.credentials = null;
-        return this.oss(key, query, logicalBucket, false);
+        return this.oss(key, what, query, logicalBucket, false);
       }
       throw e;
     }
   }
   private async listObjects(): Promise<CloudObject[]> {
     const out: CloudObject[] = []; let marker = "";
+    const stopped = "sync stopped before changing local files";
     for (;;) {
       const query = new URLSearchParams({ prefix: `${this.uid}/`, "max-keys": "1000", marker });
-      const r = await this.oss("", query.toString());
-      if (/<!DOCTYPE|<!ENTITY/i.test(r.text)) throw new Error("Unexpected BOOX storage XML declaration.");
+      const r = await this.oss("", "listing BOOX cloud files", query.toString());
+      if (/<!DOCTYPE|<!ENTITY/i.test(r.text)) throw new Error(`BOOX cloud storage returned a file list with an unexpected XML declaration; ${stopped}. Try again later.`);
       const parsed: unknown = xml.parse(r.text);
       const listing = parsed as { ListBucketResult: StorageListing };
       const root = listing.ListBucketResult;
-      if (!root || !["true", "false"].includes(root.IsTruncated)) throw new Error("Incomplete BOOX storage listing; sync stopped.");
+      if (!root || !["true", "false"].includes(root.IsTruncated)) throw new Error(`BOOX cloud storage returned an incomplete file list; ${stopped}. Try again later.`);
       for (const item of root.Contents ?? []) {
-        if (typeof item.Key !== "string" || !Number.isFinite(Number(item.Size))) throw new Error("Invalid BOOX storage entry.");
+        if (typeof item.Key !== "string" || !Number.isFinite(Number(item.Size))) throw new Error(`BOOX cloud storage listed a file without a valid name or size; ${stopped}. Try again later.`);
         out.push({ key: item.Key, size: Number(item.Size), etag: item.ETag, modified: item.LastModified });
       }
       if (root.IsTruncated !== "true") break;
       const next = root.NextMarker || out[out.length - 1]?.key;
-      if (!next || next === marker) throw new Error("BOOX storage listing did not advance.");
+      if (!next || next === marker) throw new Error(`BOOX cloud storage file list stopped advancing after ${out.length} files; sync stopped to avoid an endless loop. Try again later.`);
       marker = next;
     }
     return out;
@@ -186,9 +225,9 @@ export class BooxClient {
     this.progress("Reading BOOX account…"); await this.me();
     const docs: Snapshot = { notes: [], library: [], messages: [], calendar: [] };
     for (const [kind, suffix] of Object.entries({ notes: "NOTE_TREE", library: "READER_LIBRARY", messages: "MESSAGE", calendar: "CALENDAR_TREE" })) {
-      this.progress(`Reading ${kind}…`); docs[kind as keyof Snapshot] = await this.channel(suffix);
+      this.progress(`Reading BOOX ${kind}…`); docs[kind as keyof Snapshot] = await this.channel(kind, suffix);
     }
-    this.progress("Listing cloud files…"); this.objects = await this.listObjects();
+    this.progress("Listing BOOX cloud files…"); this.objects = await this.listObjects();
     this.objectsByNotebook.clear();
     for (const obj of this.objects) {
       const [owner, kind, id] = obj.key.split("/");
@@ -208,7 +247,7 @@ export class BooxClient {
       return cached;
     }
     const pending = this.pendingBlobs.get(cacheKey); if (pending) return pending;
-    const download = this.oss(key, "", bucket).then(response => {
+    const download = this.oss(key, `downloading ${key}`, "", bucket).then(response => {
       const data = response.arrayBuffer;
       // Evict only the least recently used entries. An oversized attachment
       // bypasses the cache instead of flushing reusable handwriting metadata.
@@ -225,11 +264,11 @@ export class BooxClient {
     return download;
   }
   async object(ref: string): Promise<ArrayBuffer> {
-    if (!this.manifest) throw new Error("Read BOOX sources before downloading.");
+    if (!this.manifest) throw new Error("Cannot download before the BOOX file list is loaded. Sync again.");
     const rendered = await renderHandwritingRef(ref, this.manifest, (kind, id) => this.objectsByNotebook.get(`${kind}/${id}`) ?? [], k => this.raw(k), this.progress);
     if (rendered) return rendered;
     const file = this.manifest.files.find(f => f.key === ref);
-    if (!file) throw new Error("File is not in the current BOOX inventory.");
+    if (!file) throw new Error("This file is no longer in the BOOX file list; it may have been moved or deleted. Sync again to refresh the list.");
     return this.raw(ref, file.bucket);
   }
 }

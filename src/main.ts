@@ -1,9 +1,12 @@
-import { Plugin, Notice, Platform, requestUrl } from "obsidian";
+import { Plugin, Notice, Platform, requestUrl, apiVersion } from "obsidian";
 import { parseSession, type Session } from "./credentials";
 import { safeFolder } from "./paths";
 import type { BooxSettings, Manifest } from "./types";
 import { BooxClient, type HttpTransport } from "./client";
 import { TabletSource, TabletUnavailableError, type TabletFiles } from "./tablet";
+import { tabletReport } from "./tablet-report";
+import { SyncHistory, type SyncRun } from "./sync-history";
+import { SyncLogModal } from "./sync-log-modal";
 import { BooxSettingTab } from "./settings";
 import { restorePreferences } from "./preferences";
 import type { VaultIO } from "./ports";
@@ -12,7 +15,10 @@ import { parseState, serializeState, emptyState, STATE_FILENAME } from "./state"
 
 // Secret-storage id for the BOOX session (OS keychain, never in data.json).
 const SESSION_SECRET = "boox-cloud-sync-session";
-const TABLET_ELSEWHERE = "The BOOX tablet syncs this vault's BOOX notes. Nothing to do on this device.";
+const TABLET_ELSEWHERE = "Source is This tablet: syncing runs in Obsidian on the BOOX tablet, and vault sync brings the exports here. To sync from this device, choose BOOX cloud in the plugin settings.";
+const NOT_CONNECTED = "Not connected to the BOOX cloud. Open Settings → BOOX Notes Sync and select Connect.";
+const BUSY = "A sync or tablet diagnostics run is in progress. Try again when it finishes.";
+const errorText = (e: unknown) => e instanceof Error ? e.message : String(e);
 
 export default class BooxSyncPlugin extends Plugin {
   settings!: BooxSettings;
@@ -20,6 +26,13 @@ export default class BooxSyncPlugin extends Plugin {
   status = "Ready to connect.";
   private session: Session | null = null;
   private unloaded = false;
+  readonly history = new SyncHistory();
+  diagnosing = false;
+  private currentRun: SyncRun | null = null;
+  private saving: Promise<void> = Promise.resolve();
+  // Account IDs replaced in saved logs, which users paste into public issues.
+  private hidden = new Map<string, string>();
+  private logModal: SyncLogModal | null = null;
   // Each source has its own readiness. Local sources need no BOOX login; the
   // tablet source only runs on Android (Obsidian Sync copies its settings to
   // desktops, which must stay idle even with an old cloud session stored).
@@ -50,6 +63,7 @@ export default class BooxSyncPlugin extends Plugin {
     this.addSettingTab(settingTab);
     this.register(() => settingTab.hide());
     this.addCommand({ id: "sync-now", name: "Sync now", callback: () => this.runSync("manual") });
+    this.addCommand({ id: "sync-history", name: "View sync history", callback: () => this.showSyncHistory() });
     this.status = this.settings.source === "tablet" ? (Platform.isAndroidApp ? "Ready to read notes from this tablet." : TABLET_ELSEWHERE)
       : this.connected ? "Connected. Ready to sync." : "Ready to connect.";
     this.rescheduleInterval();
@@ -61,7 +75,7 @@ export default class BooxSyncPlugin extends Plugin {
     // Android keeps Obsidian alive in the background: returning to it after
     // writing in the BOOX apps should pick up the new ink without a restart.
     this.registerDomEvent(activeDocument, "visibilitychange", () => {
-      if (activeDocument.visibilityState === "visible" && this.settings.source === "tablet" && Date.now() - this.lastRun > 60_000) void this.runSync("resume");
+      if (activeDocument.visibilityState === "visible" && this.settings.source === "tablet" && this.connected && Date.now() - this.lastRun > 60_000) void this.runSync("resume");
     });
   }
 
@@ -78,10 +92,39 @@ export default class BooxSyncPlugin extends Plugin {
     // On the tablet itself, read its own BOOX files unless told otherwise.
     if (Platform.isAndroidApp && !(data && typeof data === "object" && "source" in data && data.source)) this.settings.source = "tablet";
     this.session = restored.session;
+    const legacy = data && typeof data === "object" && "syncHistory" in data ? data.syncHistory : undefined;
+    const adapter = this.app.vault.adapter;
+    if (await adapter.exists(this.historyPath)) {
+      // A damaged history file only costs old logs; start a new history.
+      try { this.history.restore(JSON.parse(await adapter.read(this.historyPath))); } catch { this.history.clear(); }
+    } else if (legacy !== undefined) {
+      this.history.restore(legacy);
+      await this.saveHistory();
+    }
+    // Earlier versions kept the history in data.json; drop it from there.
+    if (legacy !== undefined) await this.saveSettings();
   }
 
   async saveSettings() {
     await this.saveData(this.settings);
+  }
+
+  // The history lives beside data.json, not in it: Obsidian Sync copies
+  // data.json between devices, so each device's saves would overwrite the
+  // other's settings and logs. It copies only known plugin files, so this
+  // file stays on the device that wrote it.
+  private get historyPath() {
+    return `${this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`}/sync-history.json`;
+  }
+
+  async saveHistory() {
+    const save = this.saving.catch(() => {}).then(() => this.app.vault.adapter.write(this.historyPath, JSON.stringify(this.history.runs)));
+    this.saving = save;
+    await save;
+  }
+
+  private async saveHistoryOrWarn() {
+    try { await this.saveHistory(); } catch (e: unknown) { new Notice(`BOOX: could not save sync history (${errorText(e)}). It stays visible until Obsidian restarts.`); }
   }
 
   rescheduleInterval() {
@@ -99,16 +142,55 @@ export default class BooxSyncPlugin extends Plugin {
   }
 
   private source(): { sources(): Promise<Manifest>; object(ref: string): Promise<ArrayBuffer> } {
-    const progress = (message: string) => { this.status = message; };
+    const progress = (message: string) => { this.status = message; this.log(message); };
     if (this.settings.source === "tablet") {
-      if (!Platform.isAndroidApp) throw new Error("Reading notes from the tablet works only in Obsidian on the BOOX tablet.");
-      return new TabletSource(capacitorFiles(), progress);
+      if (!Platform.isAndroidApp) throw new Error(TABLET_ELSEWHERE);
+      return new TabletSource(capacitorFiles(), progress, uids => uids.sort().forEach((uid, i) => this.hidden.set(uid, `account-${i + 1}`)));
     }
-    if (!this.session) throw new Error("Unlock your BOOX session first.");
+    if (!this.session) throw new Error(NOT_CONNECTED);
     return new BooxClient(this.session.region, this.transport, this.session.token, progress);
   }
+
+  showSyncHistory() {
+    if (!this.logModal) {
+      this.logModal = new SyncLogModal(this.app, this);
+      this.register(() => this.logModal?.close());
+    }
+    this.logModal.open();
+  }
+
+  private scrub(message: string) {
+    let out = this.session?.token ? message.split(this.session.token).join("[redacted]") : message;
+    // Whole IDs only: a numeric cloud ID must not rewrite sizes or counts that contain it.
+    for (const [value, label] of this.hidden) out = out.replace(new RegExp(`(?<![A-Za-z0-9])${value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "g"), label);
+    return out;
+  }
+
+  private log(message: string, level = "INFO") {
+    if (this.currentRun) this.history.add(this.currentRun, this.scrub(message), level);
+  }
+
+  async runTabletDiagnostics() {
+    if (this.diagnosing || this.syncing) { new Notice(`BOOX: ${BUSY}`); return; }
+    this.diagnosing = true;
+    const run = this.history.start("tablet", "diagnostics");
+    this.history.add(run, "Reading what Obsidian can see of the BOOX files in .ksync…");
+    try {
+      await this.saveHistoryOrWarn();
+      const report = await tabletReport(capacitorFiles(), { obsidian: apiVersion, plugin: `${this.manifest.id} ${this.manifest.version}` });
+      this.history.add(run, report);
+      this.history.finish(run, report.includes("Sync would fail:") ? "error" : "success");
+    } catch (e: unknown) {
+      this.history.add(run, `Tablet diagnostics failed: ${this.scrub(errorText(e))}`, "ERROR");
+      this.history.finish(run, "error");
+    } finally {
+      this.diagnosing = false;
+      await this.saveHistoryOrWarn();
+    }
+  }
+
   async connectWith(session: Session) {
-    if (this.syncing) throw new Error("Wait for the current sync to finish.");
+    if (this.syncing) throw new Error("A sync is running. Wait for it to finish, then try again.");
     if (this.unloaded) return;
     if (!session.uid) session.uid = String((await new BooxClient(session.region, this.transport, session.token).me()).uid);
     this.app.secretStorage.setSecret(SESSION_SECRET, JSON.stringify(session));
@@ -118,7 +200,7 @@ export default class BooxSyncPlugin extends Plugin {
     this.session = session; this.status = "Connected. Ready to sync.";
   }
   async disconnect() {
-    if (this.syncing) throw new Error("Wait for the current sync to finish.");
+    if (this.syncing) throw new Error("A sync is running. Wait for it to finish, then try again.");
     this.session = null;
     this.app.secretStorage.setSecret(SESSION_SECRET, "");
     this.settings.account = null;
@@ -164,30 +246,64 @@ export default class BooxSyncPlugin extends Plugin {
   }
 
   async runSync(trigger: "startup" | "interval" | "manual" | "resume") {
-    if (this.syncing) return; // mutex — no overlapping runs
+    if (this.syncing || this.diagnosing) return; // mutex — no overlapping reads
+    const triggerMessage = {
+      manual: "Sync requested with Sync now.",
+      startup: "Automatic sync triggered when Obsidian started.",
+      interval: "Automatic sync triggered by the scheduled interval.",
+      resume: "Automatic sync triggered when Obsidian became active.",
+    }[trigger];
+    const sourceMessage = `Selected source: ${this.settings.source === "tablet" ? "This tablet" : "BOOX cloud"}.`;
     if (!this.connected) {
-      if (trigger === "manual") new Notice(`BOOX: ${this.settings.source === "tablet" ? TABLET_ELSEWHERE : "connect first (Settings → BOOX Notes Sync)."}`);
+      // Only Sync now explains a skip. Automatic triggers stay silent and
+      // write nothing on devices that can't sync, such as a desktop that
+      // received the tablet's settings through vault sync.
+      if (trigger !== "manual") return;
+      const run = this.history.start(this.settings.source ?? "cloud", trigger);
+      this.history.add(run, triggerMessage);
+      this.history.add(run, sourceMessage);
+      if (this.settings.source === "tablet") {
+        const platform = Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : Platform.isLinux ? "Linux" : Platform.isIosApp ? "iOS" : "a non-Android device";
+        this.history.add(run, `Sync skipped: direct tablet access requires Android; this Obsidian instance is running on ${platform}.`);
+        this.history.add(run, "No notes were read or exported. To sync here, select BOOX cloud in the plugin settings. Otherwise, sync on your BOOX tablet and use vault sync to bring the exports here.");
+      } else {
+        this.history.add(run, "Sync skipped: no unlocked BOOX cloud session is available. Connect to BOOX in the plugin settings, then sync again.", "WARN");
+      }
+      this.history.finish(run, "skipped");
+      await this.saveHistoryOrWarn();
+      new Notice(`BOOX sync skipped. ${this.settings.source === "tablet" ? TABLET_ELSEWHERE : NOT_CONNECTED}`);
       return;
     }
     this.syncing = true; this.status = "Starting sync…"; this.lastRun = Date.now();
+    const run = this.currentRun = this.history.start(this.settings.source ?? "cloud", trigger);
+    if (this.settings.account?.uid) this.hidden.set(this.settings.account.uid, "[account]");
+    this.log(`Starting sync (plugin ${this.manifest.version}).`);
+    this.log(triggerMessage);
+    this.log(sourceMessage);
     try {
+      await this.saveHistoryOrWarn();
       const settings = { ...this.settings, syncFolder: safeFolder(this.settings.syncFolder, this.app.vault.configDir) };
       const client = this.source();
       const manifest = await client.sources();
+      this.log(`Found ${manifest.notebooks.length} notebooks, ${manifest.memos.length} memos and ${manifest.highlights.length} highlights.`);
       const io = this.io(settings.syncFolder);
       const statePath = `${settings.syncFolder}/${STATE_FILENAME}`;
       const loaded = (await io.exists(statePath)) ? parseState(await io.read(statePath)) : emptyState();
-      if (loaded.accountUid && loaded.accountUid !== manifest.account.uid) throw new Error("This sync folder belongs to another BOOX account. Choose a different sync folder.");
+      if (loaded.accountUid && loaded.accountUid !== manifest.account.uid) {
+        if (!this.hidden.has(loaded.accountUid)) this.hidden.set(loaded.accountUid, "[other account]");
+        throw new Error(`The sync folder "${settings.syncFolder}" holds exports from BOOX account ${loaded.accountUid}, but this sync read account ${manifest.account.uid ?? "(unknown)"}. To keep the two apart, choose a different sync folder in the plugin settings.`);
+      }
       // Re-arm items whose vault files vanished since we wrote them — the
       // cloud is the source of truth, so they re-download this run.
       const prev = await healMissingFiles(loaded, io);
       const syncedAt = new Date().toISOString();
       const actions = planSync(manifest, prev, settings, syncedAt, this.app.vault.configDir);
+      this.log(`Executing ${actions.length} sync actions (writes, downloads and removals in ${settings.syncFolder}).`);
       // Untracked files this run replaces are first copied here (hidden, so
       // Obsidian Sync does not spread the copies to other devices).
       const backupRoot = `${settings.syncFolder}/.boox-sync-replaced/${syncedAt.replace(/[:.]/g, "-")}`;
       const { state, summary } = await executeSync(actions, prev, io, { object: async key => {
-        if (this.unloaded) throw new Error("Plugin unloaded; sync stopped.");
+        if (this.unloaded) throw new Error("Sync stopped because the plugin was disabled or Obsidian is closing. It continues at the next sync.");
         return client.object(key);
       } }, state => io.write(statePath, serializeState({ ...state, accountUid: manifest.account.uid || undefined })),
       path => `${backupRoot}/${path.slice(settings.syncFolder.length + 1)}`);
@@ -207,17 +323,25 @@ export default class BooxSyncPlugin extends Plugin {
         new Notice(`BOOX sync: ${parts.join(", ")}.${updated}`, summary.updated.length ? 10000 : undefined);
       }
       if (summary.errors.length) {
-        console.error("BOOX sync errors", summary.errors);
-        new Notice(`BOOX sync: ${summary.errors.length} error(s) — see console.`);
+        for (const error of summary.errors) this.log(`${error.itemKey}: ${error.message}`, "ERROR");
+        new Notice(`BOOX sync finished with ${summary.errors.length} error(s). Open sync history (Settings → BOOX Notes Sync) for details.`);
       }
+      for (const path of summary.updated) this.log(`Updated: ${path}`);
+      for (const path of summary.skippedUserEdited) this.log(`Kept edited or unverified file: ${path}`, "WARN");
+      this.log(this.status);
+      this.history.finish(run, summary.errors.length ? "error" : "success");
     } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = errorText(e);
       this.status = `Sync failed: ${message}`;
+      this.log(message, "ERROR");
+      this.history.finish(run, "error");
       // Only "Sync now" reports a missing BOOX note store, so an Android phone
       // sharing the vault (and its synced settings) isn't nagged every run.
       if (trigger === "manual" || !(e instanceof TabletUnavailableError)) new Notice(`BOOX sync failed: ${message}`);
     } finally {
       this.syncing = false;
+      this.currentRun = null;
+      await this.saveHistoryOrWarn();
     }
   }
 }
@@ -233,22 +357,22 @@ function capacitorFiles(): TabletFiles {
   // Obsidian mobile's runtime global; absent on desktop. Its members are checked below.
   const cap = "Capacitor" in window ? window.Capacitor as CapacitorBridge : undefined;
   const fs = cap?.Plugins?.Filesystem;
-  if (!cap || !fs || typeof cap.convertFileSrc !== "function") throw new TabletUnavailableError("This Obsidian app cannot read files outside the vault.");
+  if (!cap || !fs || typeof cap.convertFileSrc !== "function") throw new TabletUnavailableError("This Obsidian app cannot read files outside the vault, so it cannot read the BOOX apps' files. Reading from the tablet needs Obsidian for Android on the BOOX tablet.");
   return {
     async list(path) {
       try {
         const { files } = await fs.readdir({ path: `file://${path}` });
         return files.map(f => ({ name: f.name, type: f.type === "directory" ? "directory" : "file", size: Number(f.size) || 0, mtime: Number(f.mtime) || 0 }));
       } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
+        const message = errorText(e);
         if (/does not exist/i.test(message)) return [];
-        throw new Error(`Cannot read ${path}: ${message}. Allow Obsidian "All files access" in Android settings.`);
+        throw new Error(`Cannot list ${path}: ${message}. Check that Obsidian has "All files access" in Android settings, then sync again.`);
       }
     },
     async read(path) {
       // Stroke file names contain '#'; encode each segment so it stays in the path.
       const response = await window.fetch(cap.convertFileSrc(`file://${path.split("/").map(encodeURIComponent).join("/")}`));
-      if (!response.ok) throw new Error(`Cannot read ${path} (${response.status}).`);
+      if (!response.ok) throw new Error(`Cannot read ${path} (HTTP ${response.status} from Obsidian's file access). BOOX may have moved the file, or Obsidian lost "All files access". Sync again; if it keeps failing, check the permission in Android settings.`);
       return new Uint8Array(await response.arrayBuffer());
     },
   };

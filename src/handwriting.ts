@@ -1,5 +1,5 @@
 import { unzipSync } from "fflate";
-import { PDFDocument } from "pdf-lib";
+import { PDFDocument, type PDFImage } from "pdf-lib";
 import type { CloudObject } from "./manifest";
 import type { Manifest } from "./types";
 
@@ -11,19 +11,19 @@ const decode = (b: Uint8Array) => new TextDecoder().decode(b).replace(/\0.*$/, "
 export class EmptyPageError extends Error { readonly emptyPage = true; constructor() { super("This page contains no ink."); } }
 export function parsePoints(buffer: ArrayBuffer): Stroke[] {
   const b = new Uint8Array(buffer); const view = new DataView(buffer);
-  if (b.length < 80) throw new Error("Truncated BOOX points file.");
+  if (b.length < 80) throw new Error(`Truncated BOOX stroke file: ${b.length} bytes, expected at least 80.`);
   const index = view.getUint32(b.length - 4);
-  if (index < 76 || index > b.length - 4 || (b.length - 4 - index) % 44) throw new Error("Invalid BOOX points index.");
+  if (index < 76 || index > b.length - 4 || (b.length - 4 - index) % 44) throw new Error(`BOOX stroke file has an invalid index offset (${index} in a ${b.length}-byte file).`);
   const strokes: Stroke[] = [];
   for (let i = index; i + 44 <= b.length - 4; i += 44) {
     const id = decode(b.subarray(i, i + 36)); let off = view.getUint32(i + 36); let size = view.getUint32(i + 40);
-    if (off < 76 || off + size > index) throw new Error("Invalid BOOX stroke bounds.");
+    if (off < 76 || off + size > index) throw new Error(`BOOX stroke ${id || "(unnamed)"} points outside its file (offset ${off}, ${size} bytes).`);
     if (size % 16 === 4 && view.getUint32(off) === 0) { off += 4; size -= 4; }
-    if (size % 16) throw new Error("Truncated BOOX stroke.");
+    if (size % 16) throw new Error(`Truncated BOOX stroke ${id || "(unnamed)"}: ${size} bytes is not a whole number of points.`);
     const points: Point[] = [];
     for (let p = off; p < off + size; p += 16) {
       const x = view.getFloat32(p), y = view.getFloat32(p + 4);
-      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("Invalid BOOX stroke coordinates.");
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`BOOX stroke ${id || "(unnamed)"} has a non-numeric point coordinate.`);
       points.push({ x, y, pressure: view.getUint16(p + 10) });
     }
     if (points.length) strokes.push({ id, points });
@@ -33,22 +33,22 @@ export function parsePoints(buffer: ArrayBuffer): Stroke[] {
 export function protobuf(b: Uint8Array): [number, number, number | Uint8Array][] {
   let i = 0;
   const varint = () => {
-    let value = 0, shift = 0;
+    const start = i; let value = 0, shift = 0;
     for (let n = 0; n < 10 && i < b.length; n++) {
       const c = b[i++]; value += (c & 127) * 2 ** shift;
       if (!(c & 128)) return value; shift += 7;
     }
-    throw new Error("Invalid BOOX protobuf integer.");
+    throw new Error(`Malformed BOOX protobuf data: unterminated integer at byte ${start}.`);
   };
   const out: [number, number, number | Uint8Array][] = [];
   while (i < b.length) {
     const tag = varint(), field = Math.floor(tag / 8), wire = tag % 8;
-    if (!field) throw new Error("Invalid BOOX protobuf field.");
+    if (!field) throw new Error(`Malformed BOOX protobuf data: field number 0 before byte ${i}.`);
     let value: number | Uint8Array;
     if (wire === 0) value = varint();
     else {
       const length = wire === 2 ? varint() : wire === 5 ? 4 : wire === 1 ? 8 : -1;
-      if (length < 0 || i + length > b.length) throw new Error("Invalid BOOX protobuf length.");
+      if (length < 0 || i + length > b.length) throw new Error(`Malformed BOOX protobuf data: field ${field} (wire type ${wire}) runs past the end of the data.`);
       value = b.slice(i, i + length); i += length;
     }
     out.push([field, wire, value]);
@@ -78,7 +78,7 @@ export function parseShapes(buffer: ArrayBuffer): Map<string, Style> {
         if (field === 15 && typeof value === "number") s.status = value;
         if (field === 25) s.reference = !!json(value)?.shapeReferenceBean;
       }
-      if (!Number.isFinite(s.thickness) || s.thickness < 0) throw new Error("Invalid BOOX pen thickness.");
+      if (!Number.isFinite(s.thickness) || s.thickness < 0) throw new Error(`BOOX pen style for stroke ${id || "(unnamed)"} has an invalid thickness (${s.thickness}).`);
       if (id) out.set(id, s);
     }
   }
@@ -130,6 +130,12 @@ export async function preparePage(objects: CloudObject[], kind: string, page: st
   const shapeKeys = objects.map(o => o.key).filter(k => k.includes("/shape/") && k.endsWith(".zip"));
   const virtual = objects.map(o => o.key).filter(k => k.includes("/virtual/page/pb/")).sort();
   let width = 1860, height = 2480; let composite = false;
+  // Name the page and file a decoder rejected; download errors pass through unchanged.
+  const decoded = <T>(key: string, parse: () => T): T => {
+    try { return parse(); } catch (e) {
+      throw new Error(`Could not decode BOOX data for page ${page} (file ${key.split("/").pop()}): ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
   const rects = new Map<string, number[]>(); let selected = new Set([page]);
   if (kind === "note") {
     const pm = objects.find(o => o.key.endsWith(`/pageModel/pb/${page}`));
@@ -137,9 +143,9 @@ export async function preparePage(objects: CloudObject[], kind: string, page: st
     if (pm) {
       const data = await get(pm.key); const content = new TextDecoder().decode(data);
       selected = new Set([...layers].filter(l => l && content.includes(l)));
-      if (virtual.length) composite = true; else [width, height] = parseBounds(data);
-    } else if (!layers.has(page)) throw new Error("BOOX page is missing. Sync the tablet and retry.");
-    for await (const { data } of downloadFiles(virtual, get)) for (const [id, rect] of tileRects(data)) rects.set(id, rect);
+      if (virtual.length) composite = true; else [width, height] = decoded(pm.key, () => parseBounds(data));
+    } else if (!layers.has(page)) throw new Error(`Page ${page} has no handwriting data in this BOOX source yet. Let the device finish syncing, then sync again.`);
+    for await (const { key, data } of downloadFiles(virtual, get)) for (const [id, rect] of decoded(key, () => tileRects(data))) rects.set(id, rect);
     if (!pm && rects.has(page)) { const r = rects.get(page)!; width = r[2] - r[0]; height = r[3] - r[1]; }
   }
   const styles = new Map<string, Style>();
@@ -150,13 +156,13 @@ export async function preparePage(objects: CloudObject[], kind: string, page: st
   ];
   for await (const { key, data } of downloadFiles(selectedKeys, get)) {
     if (key.includes("/shape/")) {
-      for (const [id, style] of parseShapes(data)) {
+      for (const [id, style] of decoded(key, () => parseShapes(data))) {
         if (!styles.has(id) || style.modified >= styles.get(id)!.modified) styles.set(id, style);
       }
       continue;
     }
     const r = composite ? rects.get(layer(key)) : undefined;
-    for (const stroke of parsePoints(data)) {
+    for (const stroke of decoded(key, () => parsePoints(data))) {
       const style = styles.get(stroke.id);
       if (style?.reference || style?.status) continue;
       const m = style?.matrix;
@@ -175,7 +181,7 @@ export async function preparePage(objects: CloudObject[], kind: string, page: st
     width = maxX - minX + 120; height = maxY - minY + 120;
     scale = Math.min(2, 2480 / Math.max(width, height));
   }
-  if (!(width > 0 && height > 0) || !Number.isFinite(width + height)) throw new Error("Invalid BOOX page size.");
+  if (!(width > 0 && height > 0) || !Number.isFinite(width + height)) throw new Error(`Page ${page} has an invalid size (${width} × ${height}).`);
   scale = Math.min(scale, 8192 / Math.max(width, height), Math.sqrt(16_000_000 / (width * height)));
   for (const s of styles.values()) if (s.matrix) { const m = s.matrix; const factor = Math.sqrt(Math.abs(m[0] * m[4] - m[1] * m[3])); if (factor > 0) s.thickness *= factor; }
   return { width, height, scale, strokes, styles };
@@ -185,7 +191,7 @@ export async function renderCloudPage(objects: CloudObject[], kind: string, page
   progress("Drawing");
   const canvas = createEl("canvas");
   canvas.width = Math.max(1, Math.round(p.width * p.scale)); canvas.height = Math.max(1, Math.round(p.height * p.scale));
-  const ctx = canvas.getContext("2d"); if (!ctx) throw new Error("Could not create the handwriting renderer.");
+  const ctx = canvas.getContext("2d"); if (!ctx) throw new Error(`Could not create a ${canvas.width} × ${canvas.height} px canvas to draw page ${page}. Restart Obsidian, then sync again.`);
   try {
     ctx.fillStyle = "white"; ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.lineCap = "round"; ctx.lineJoin = "round";
@@ -224,7 +230,7 @@ export async function renderCloudPage(objects: CloudObject[], kind: string, page
       }
     }
     progress("Encoding");
-    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error("PNG rendering failed.")), "image/png"));
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(new Error(`Could not encode page ${page} as a ${canvas.width} × ${canvas.height} px PNG. Restart Obsidian, then sync again.`)), "image/png"));
     return await blob.arrayBuffer();
   } finally { canvas.width = canvas.height = 0; }
 }
@@ -235,7 +241,10 @@ export async function bindPdf(refs: string[], render: (ref: string) => Promise<A
     try { bytes = await render(refs[i]); } catch (e) { if (e instanceof EmptyPageError) continue; throw e; }
     progress(`Adding page ${i + 1}/${refs.length} to PDF…`);
     await new Promise(resolve => window.setTimeout(resolve, 0));
-    const png = await doc.embedPng(bytes);
+    let png: PDFImage;
+    try { png = await doc.embedPng(bytes); } catch (e) {
+      throw new Error(`Could not add page ${i + 1} of ${refs.length} to the PDF: ${e instanceof Error ? e.message : String(e)}`);
+    }
     const page = doc.addPage([png.width * 72 / 226, png.height * 72 / 226]);
     page.drawImage(png, { x: 0, y: 0, width: page.getWidth(), height: page.getHeight() });
     // embedPng retains decoded RGB pixels until embed() runs. Compress now so
@@ -261,7 +270,7 @@ export async function renderHandwritingRef(ref: string, manifest: Manifest, obje
   if (ref.startsWith("pdf:")) {
     const id = ref.slice(4);
     const item = [...manifest.notebooks, ...manifest.memos].find(n => n.id === id);
-    if (!item) throw new Error("Unknown notebook.");
+    if (!item) throw new Error(`Notebook or memo ${id} is not in the current BOOX inventory. Sync again to refresh it.`);
     return bindPdf(item.images, async p => (await renderHandwritingRef(p, manifest, objectsOf, get, progress))!, progress);
   }
   if (!ref.startsWith("render:")) return null;

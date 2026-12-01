@@ -37,7 +37,7 @@ export function planSync(
   const actions: SyncAction[] = [];
   const seen = new Set<string>();
   const folder = safeFolder(settings.syncFolder, configDir);
-  if (!folder) throw new Error("Choose a non-empty sync folder.");
+  if (!folder) throw new Error("The sync folder is empty. Choose a vault folder for BOOX files in the plugin settings.");
   const category = (name: string, fallback: string) => `${folder}/${safeFolder(name || fallback, configDir)}`;
   const roots = {
     highlights: category(settings.highlightsFolder || "", "Highlights"),
@@ -217,7 +217,7 @@ export function planSync(
     const paths = a.kind === "images" ? a.assets.map(x => x.path) : [a.path, ...(a.kind === "note" ? a.assets.map(x => x.path) : [])];
     for (const path of paths) {
       const prior = destinations.get(path.toLowerCase());
-      if (prior) throw new Error(`Naming settings produce duplicate path: ${path}. Include {id} or {page} in the template.`);
+      if (prior) throw new Error(`Naming settings produce a duplicate path: ${path} (used by ${prior} and ${a.itemKey}). Add {id} or {page} to the naming templates in settings so every file name is unique.`);
       destinations.set(path.toLowerCase(), a.itemKey);
     }
   }
@@ -294,6 +294,9 @@ export async function executeSync(
     const before = items[a.itemKey];
     // Untracked destinations this action takes over; backed up before writing.
     const takeover = new Set<string>();
+    // What the action was doing when it failed, for the error summary.
+    let step = "check existing vault files";
+    let hint = "Check that the vault folder is accessible, then sync again.";
     try {
       const old = prev.items[a.itemKey];
       const destinations = a.kind === "images" ? a.assets.map(x => x.path) : a.kind === "note" ? [a.path, ...a.assets.map(x => x.path)] : a.kind === "file" ? [a.path] : [];
@@ -332,6 +335,10 @@ export async function executeSync(
       const assets = a.kind === "images" || a.kind === "note" ? a.assets : a.kind === "file" ? [{ path: a.path, ossKey: a.ossKey }] : [];
       for (const asset of assets) {
         try {
+          step = `${a.kind === "images" ? "render" : "download"} ${asset.path}`;
+          hint = a.kind === "images"
+            ? "Check your connection and sync again. If this page keeps failing, sync the notebook or memo from the device again."
+            : "Check your connection, then sync again.";
           const bytes = await fetcher.object(asset.ossKey);
           staged.set(asset.path, bytes); binaryHashes[asset.path] = await binaryHash(bytes);
         } catch (e) {
@@ -339,6 +346,8 @@ export async function executeSync(
           else throw e;
         }
       }
+      step = "check existing vault files";
+      hint = "Check that the vault folder is accessible, then sync again.";
       // Without a binary baseline, keep differing files rather than guessing
       // whether the user edited them.
       if (io.readBinary && old) for (const path of previousPaths) {
@@ -380,6 +389,8 @@ export async function executeSync(
           ...(current.path && foldPath(path) === foldPath(current.path) ? { written: undefined } : {}),
         };
       };
+      step = a.kind === "delete" ? `remove ${a.path || "files"} from the vault` : a.kind === "folder" ? `create folder ${a.path}` : "write files to the vault";
+      hint = "Check that the vault folder is writable, then sync again.";
       if (a.kind === "note") {
         const prevItem = prev.items[a.itemKey];
         // Guard against overwriting user edits — check the file we previously wrote (prevItem.path),
@@ -512,7 +523,8 @@ export async function executeSync(
         summary.deleted++;
       }
     } catch (e: unknown) {
-      summary.errors.push({ itemKey: a.itemKey, message: e instanceof Error ? e.message : String(e) });
+      const cause = e instanceof Error ? e.message : String(e);
+      summary.errors.push({ itemKey: a.itemKey, message: `Could not ${step}: ${cause}${/[.!?]$/.test(cause) ? "" : "."} ${hint}` });
     }
     // Persist completed items before starting another potentially slow render.
     // A checkpoint failure must stop the run; continuing would lose ownership.

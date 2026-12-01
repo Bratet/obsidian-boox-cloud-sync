@@ -20,7 +20,7 @@ export function sanitizeName(name: string): string {
 export function safeFolder(value: string, configDir: string): string {
   const parts = value.replace(/\\/g, "/").split("/");
   if (value.startsWith("/") || /^[A-Za-z]:/.test(value) || parts.some(p => p === "." || p === ".." || (configDir && p.trim().toLowerCase() === configDir.toLowerCase())))
-    throw new Error(`Use a vault-relative folder without dot segments or the ${configDir} folder.`);
+    throw new Error(`Folder "${value}" is not allowed. Enter a path relative to the vault root, without "." or ".." segments${configDir ? ` and outside the ${configDir} folder` : ""}.`);
   return parts.filter(Boolean).map(sanitizeName).join("/");
 }
 export function formatDate(date: string | null | undefined, pattern = "YYYYMMDD"): string {
@@ -29,7 +29,7 @@ export function formatDate(date: string | null | undefined, pattern = "YYYYMMDD"
 }
 export function nameFromTemplate(pattern: string, values: Record<string, string | number>): string {
   const unknown = [...pattern.matchAll(/\{([^}]+)\}/g)].filter(m => !(m[1] in values));
-  if (unknown.length) throw new Error(`Unknown filename placeholder: ${unknown[0][0]}`);
+  if (unknown.length) throw new Error(`Unknown placeholder ${unknown[0][0]} in naming template "${pattern}". Available placeholders: ${Object.keys(values).map(k => `{${k}}`).join(", ")}.`);
   return sanitizeName(pattern.replace(/\{([^}]+)\}/g, (_: string, key: string) => String(values[key] ?? "")));
 }
 

@@ -24,7 +24,7 @@ export class BooxSettingTab extends PluginSettingTab {
     s[key] = key === "source" ? (value === "tablet" ? "tablet" : "cloud")
       : FOLDERS[key] ? safeFolder(String(value).trim(), this.app.vault.configDir)
       : typeof value === "string" && key !== "highlightTemplate" ? value.trim() : value;
-    try { await this.plugin.saveSettings(); } catch (e: unknown) { new Notice(message(e)); }
+    try { await this.plugin.saveSettings(); } catch (e: unknown) { new Notice(`BOOX: could not save settings: ${message(e)}`); }
     if (key === "intervalMinutes") this.plugin.rescheduleInterval();
     // The connection rows and the source options depend on the source.
     if (key === "source") this.update();
@@ -49,15 +49,19 @@ export class BooxSettingTab extends PluginSettingTab {
     return [
       { type: "group", heading: "BOOX source", items: [
         { name: "Read notes from",
-          desc: Platform.isAndroidApp
-            ? "This tablet reads the BOOX apps' own files, including notes the BOOX cloud never received. No login needed."
-            : "The BOOX tablet reads its own BOOX files, including notes the BOOX cloud never received, and vault sync brings them here. No login needed.",
+          desc: "This tablet: Obsidian on the BOOX tablet reads the BOOX apps' files directly, offline and without a BOOX account, including notes the cloud never received. BOOX cloud: any device signs in to your BOOX account and gets what the tablet uploaded, plus attachments.",
           control: { type: "dropdown", key: "source", options: sourceOptions, defaultValue: "cloud", disabled: syncing } },
+        { name: "Tablet access", visible: () => s.source === "tablet" && Platform.isAndroidApp, render: setting => {
+          setting.setDesc("In Android settings, give Obsidian \"All files access\": the BOOX apps keep notes in the hidden .ksync folder, outside the vault. Keep Obsidian unfrozen in the BOOX freeze settings. Open sync history to run tablet diagnostics.");
+          setting.addButton(b => b.setButtonText("View sync history").onClick(() => this.plugin.showSyncHistory()));
+        } },
         { name: "Connection", visible: () => s.source === "cloud", render: setting => {
-          setting.setDesc(this.plugin.connected ? `Connected as ${s.account?.email || s.account?.uid}` : "Not connected");
+          setting.setDesc(this.plugin.connected ? `Connected as ${s.account?.email || s.account?.uid}`
+            : s.account ? `Not connected on this device: no saved login for ${s.account.email || s.account.uid} in this device's keychain. Select Connect again.`
+            : "Not connected. Select Connect to sign in to your BOOX account.");
           setting.addButton(b => { connectButtons.push(b); b.setButtonText(s.account ? "Connect again" : "Connect").setDisabled(syncing()).onClick(() => new ConnectModal(this.app, this.plugin, () => this.update()).open()); });
           if (this.plugin.connected) setting.addButton(b => { connectButtons.push(b); b.setButtonText("Disconnect").setDisabled(syncing()).onClick(async () => {
-            try { await this.plugin.disconnect(); } catch (e: unknown) { new Notice(message(e)); }
+            try { await this.plugin.disconnect(); } catch (e: unknown) { new Notice(`BOOX: could not disconnect: ${message(e)}`); }
             this.update();
           }); });
         } },
@@ -76,6 +80,9 @@ export class BooxSettingTab extends PluginSettingTab {
           this.stopStatus(); this.statusTimer = window.setInterval(refresh, 500);
           return () => this.stopStatus();
         } },
+        { name: "Sync history", desc: "Recent runs, progress, errors and tablet diagnostics. Saved on this device only; no notes are created.", render: setting => {
+          setting.addButton(b => b.setButtonText("View logs").onClick(() => this.plugin.showSyncHistory()));
+        } },
       ] },
       { type: "group", heading: "Sync", items: [
         { name: "Sync folder", desc: "Vault folder for BOOX content. Changing it starts a separate mirror; existing files stay in the old folder.",
@@ -86,7 +93,7 @@ export class BooxSettingTab extends PluginSettingTab {
         toggle("syncHighlights", "Book highlights"),
         toggle("syncNotebooks", "Notebooks"),
         toggle("syncMemos", "Calendar memos"),
-        toggle("syncFiles", "Attachments"),
+        { ...toggle("syncFiles", "Attachments", "Files uploaded to the BOOX cloud."), visible: () => s.source === "cloud" },
         toggle("deleteRemoved", "Remove files deleted from BOOX", "Only unchanged files previously written by this plugin are removed. Off by default."),
       ] },
       { type: "group", heading: "Folders and file names", items: [
@@ -94,7 +101,7 @@ export class BooxSettingTab extends PluginSettingTab {
         folder("highlightsFolder", "Highlights folder"),
         folder("notebooksFolder", "Notebooks folder"),
         folder("memosFolder", "Memos folder"),
-        folder("filesFolder", "Attachments folder"),
+        { ...folder("filesFolder", "Attachments folder"), visible: () => s.source === "cloud" },
         toggle("preserveFolders", "Keep device folder hierarchy", "Place notebooks inside their BOOX folders, including empty folders."),
         naming("notebookName", "Notebook name", "Use {title}, {id}, {date} (last update).", { title: "Meeting notes", id: "notebook-id", date: "20260920" }),
         naming("highlightName", "Highlights note name", "Use {title}, {id}.", { title: "My book", id: "book-id" }),
