@@ -8,6 +8,12 @@ import { readPdfHighlights } from "./pdf-highlights";
 // note databases under couch/, stroke files under document/ and point/.
 export const TABLET_ROOT = "/storage/emulated/0/.ksync";
 
+// A usable value for the "BOOX data folder" setting: an absolute path without
+// a trailing slash or ".." segments.
+export function isTabletRoot(path: string): boolean {
+  return path.startsWith("/") && !path.endsWith("/") && !path.split("/").includes("..");
+}
+
 export interface TabletEntry { name: string; type: "file" | "directory"; size: number; mtime: number }
 export interface TabletFiles {
   // Entries of a directory; an empty list when it does not exist.
@@ -38,11 +44,10 @@ export class TabletSource {
   private objects = new Map<string, CloudObject[]>();
   private paths = new Map<string, string>();
 
-  private root = TABLET_ROOT;
-
   // onAccounts receives every account ID found on the device as soon as the
-  // databases are listed, so callers can hide them from saved logs.
-  constructor(private files: TabletFiles, private progress: (message: string) => void = () => {}, private onAccounts: (uids: string[]) => void = () => {}) {}
+  // databases are listed, so callers can hide them from saved logs. root is
+  // the BOOX data folder: TABLET_ROOT unless the user set another one.
+  constructor(private files: TabletFiles, private progress: (message: string) => void = () => {}, private onAccounts: (uids: string[]) => void = () => {}, private root = TABLET_ROOT) {}
 
   async sources(): Promise<Manifest> {
     const couchDir = `${this.root}/couch`;

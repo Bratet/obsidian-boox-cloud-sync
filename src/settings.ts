@@ -1,11 +1,12 @@
 import { App, PluginSettingTab, Notice, Platform, type ButtonComponent, type SettingDefinitionItem, type SettingGroupItem } from "obsidian";
 import type BooxSyncPlugin from "./main";
 import type { BooxSettings } from "./types";
+import { TABLET_ROOT, isTabletRoot } from "./tablet";
 import { ConnectModal } from "./connect-modal";
 import { safeFolder, nameFromTemplate, formatDate } from "./paths";
 
 export { DEFAULT_SETTINGS } from "./preferences";
-type TextSetting = "syncFolder" | "highlightsFolder" | "notebooksFolder" | "memosFolder" | "filesFolder" | "notebookName" | "highlightName" | "memoName" | "attachmentName" | "pageName" | "dateFormat";
+type TextSetting = "syncFolder" | "tabletRoot" | "highlightsFolder" | "notebooksFolder" | "memosFolder" | "filesFolder" | "notebookName" | "highlightName" | "memoName" | "attachmentName" | "pageName" | "dateFormat";
 type ToggleSetting = { [K in keyof BooxSettings]-?: NonNullable<BooxSettings[K]> extends boolean ? K : never }[keyof BooxSettings];
 const FOLDERS: Record<string, true> = { syncFolder: true, highlightsFolder: true, notebooksFolder: true, memosFolder: true, filesFolder: true };
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -55,6 +56,9 @@ export class BooxSettingTab extends PluginSettingTab {
           setting.setDesc("In Android settings, give Obsidian \"All files access\": the BOOX apps keep notes in the hidden .ksync folder, outside the vault. Keep Obsidian unfrozen in the BOOX freeze settings. Open sync history to run tablet diagnostics.");
           setting.addButton(b => b.setButtonText("View sync history").onClick(() => this.plugin.showSyncHistory()));
         } },
+        { ...text("tabletRoot", "BOOX data folder", `Where the BOOX apps keep notes on this tablet. Default: ${TABLET_ROOT}. Change it only if your tablet keeps the .ksync folder elsewhere; tablet diagnostics show what Obsidian finds there.`,
+          v => { if (!isTabletRoot(v)) throw new Error(`Enter an absolute folder path such as ${TABLET_ROOT}, without a trailing slash or ".." segments.`); }),
+          visible: () => s.source === "tablet" && Platform.isAndroidApp },
         { name: "Connection", visible: () => s.source === "cloud", render: setting => {
           setting.setDesc(this.plugin.connected ? `Connected as ${s.account?.email || s.account?.uid}`
             : s.account ? `Not connected on this device: no saved login for ${s.account.email || s.account.uid} in this device's keychain. Select Connect again.`

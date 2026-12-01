@@ -11,19 +11,19 @@ const MAX_READ = 64 * 1024 * 1024;
 // replaced with account-1, account-2… in the same order sync logs use.
 // One line per database, so a tablet with dozens of databases fits in one
 // sync-history run (300 lines) without losing the header.
-export async function tabletReport(files: TabletFiles, versions: { plugin: string; obsidian: string }): Promise<string> {
+export async function tabletReport(files: TabletFiles, versions: { plugin: string; obsidian: string }, root = TABLET_ROOT): Promise<string> {
   const listing = async (path: string): Promise<TabletEntry[] | string> => {
     try { return await files.list(path); } catch (e) { return e instanceof Error ? e.message : String(e); }
   };
   const out = ["# BOOX tablet diagnostics", "", `- Plugin: ${versions.plugin}`, `- Obsidian: ${versions.obsidian}`, `- Created: ${new Date().toISOString()}`, ""];
-  out.push(`## ${TABLET_ROOT}`, "");
-  const root = await listing(TABLET_ROOT);
-  if (typeof root === "string") out.push(`Cannot list this folder: ${root}`);
-  else if (!root.length) out.push("Empty, or hidden from Obsidian (check \"All files access\").");
-  else out.push(root.map(e => e.type === "directory" ? `${e.name}/` : e.name).join(", "));
+  out.push(`## ${root}${root === TABLET_ROOT ? "" : ` (set in plugin settings; default ${TABLET_ROOT})`}`, "");
+  const top = await listing(root);
+  if (typeof top === "string") out.push(`Cannot list this folder: ${top}`);
+  else if (!top.length) out.push("Empty, or hidden from Obsidian (check \"All files access\").");
+  else out.push(top.map(e => e.type === "directory" ? `${e.name}/` : e.name).join(", "));
 
   out.push("", "## couch", "");
-  const couch = await listing(`${TABLET_ROOT}/couch`);
+  const couch = await listing(`${root}/couch`);
   const ids = typeof couch === "string" ? [] : [...new Set(couch.map(e => /^(.+)-[A-Za-z_]+\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u && isAccountId(u)))].sort();
   const scrub = (text: string) => ids.reduce((t, uid, i) => t.split(uid).join(`account-${i + 1}`), text);
   if (typeof couch === "string") out.push(`Cannot list this folder: ${couch}`);
@@ -31,7 +31,7 @@ export async function tabletReport(files: TabletFiles, versions: { plugin: strin
   else for (const db of [...couch].sort((a, b) => a.name.localeCompare(b.name))) {
     const name = scrub(db.name);
     if (!db.name.endsWith(".cblite2")) { out.push(`- ${name}: ${db.type === "directory" ? "folder" : `${db.size} bytes`}, not a database`); continue; }
-    const dir = `${TABLET_ROOT}/couch/${db.name}`;
+    const dir = `${root}/couch/${db.name}`;
     const inside = await listing(dir);
     if (typeof inside === "string") { out.push(`- ${name}: cannot list (${scrub(inside)})`); continue; }
     if (!inside.length) { out.push(`- ${name}: empty, or its files are hidden from Obsidian (check "All files access")`); continue; }
@@ -56,7 +56,7 @@ export async function tabletReport(files: TabletFiles, versions: { plugin: strin
 
   out.push("", "## Sync result", "");
   try {
-    const manifest = await new TabletSource(files).sources();
+    const manifest = await new TabletSource(files, undefined, undefined, root).sources();
     out.push(`Sync would read ${scrub(manifest.account.uid ?? "")}: ${manifest.notebooks.length} notebooks, ${manifest.memos.length} memos, ${manifest.highlights.length} highlights.`);
   } catch (e) {
     out.push(`Sync would fail: ${scrub(e instanceof Error ? e.message : String(e))}`);
