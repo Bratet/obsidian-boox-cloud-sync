@@ -8,11 +8,31 @@ import { readPdfHighlights } from "./pdf-highlights";
 // note databases under couch/, stroke files under document/ and point/.
 export const TABLET_ROOT = "/storage/emulated/0/.ksync";
 
-// A usable value for the "BOOX data folder" setting: an absolute path without
-// a trailing slash or ".." segments.
+// Every location the tablet source reads. Folders are relative to root unless
+// they start with "/"; database names are folder names inside `databases`,
+// with {account} standing for the BOOX account (or share_user).
+export interface TabletLayout { root: string; databases: string; notes: string; calendar: string; library: string; documents: string; points: string }
+export const DEFAULT_LAYOUT: TabletLayout = {
+  root: TABLET_ROOT, databases: "couch",
+  notes: "{account}-NOTE_TREE.cblite2", calendar: "{account}-CALENDAR_TREE.cblite2", library: "{account}-READER_LIBRARY.cblite2",
+  documents: "document", points: "point",
+};
+// The account a database name without {account} belongs to.
+const FIXED_ACCOUNT = "device";
+
+// A usable root: an absolute path without a trailing slash or ".." segments.
 export function isTabletRoot(path: string): boolean {
   return path.startsWith("/") && !path.endsWith("/") && !path.split("/").includes("..");
 }
+// A usable folder: absolute, or relative to the root, without "..".
+export function isTabletFolder(path: string): boolean {
+  return !!path && !path.endsWith("/") && !path.split("/").includes("..");
+}
+// A usable database name: one folder name, with {account} at most once.
+export function isDatabaseName(name: string): boolean {
+  return !!name && !name.includes("/") && name !== "." && name !== ".." && name.split("{account}").length <= 2;
+}
+export const resolveTabletPath = (root: string, path: string) => path.startsWith("/") ? path : `${root}/${path}`;
 
 export interface TabletEntry { name: string; type: "file" | "directory"; size: number; mtime: number }
 export interface TabletFiles {
@@ -21,7 +41,7 @@ export interface TabletFiles {
   read(path: string): Promise<Uint8Array>;
 }
 
-const CHANNELS = { notes: "NOTE_TREE", library: "READER_LIBRARY", calendar: "CALENDAR_TREE" } as const;
+type Channel = "notes" | "calendar" | "library";
 
 // Highlights parsed from each book PDF, keyed by path, reused across syncs
 // while the file's size and mtime are unchanged.
@@ -45,20 +65,27 @@ export class TabletSource {
   private paths = new Map<string, string>();
 
   // onAccounts receives every account ID found on the device as soon as the
-  // databases are listed, so callers can hide them from saved logs. root is
-  // the BOOX data folder: TABLET_ROOT unless the user set another one.
-  constructor(private files: TabletFiles, private progress: (message: string) => void = () => {}, private onAccounts: (uids: string[]) => void = () => {}, private root = TABLET_ROOT) {}
+  // databases are listed, so callers can hide them from saved logs.
+  constructor(private files: TabletFiles, private progress: (message: string) => void = () => {}, private onAccounts: (uids: string[]) => void = () => {}, private layout: TabletLayout = DEFAULT_LAYOUT) {}
+
+  private get couchDir() { return resolveTabletPath(this.layout.root, this.layout.databases); }
+  private databaseName(uid: string, kind: Channel) { return this.layout[kind].split("{account}").join(uid); }
 
   async sources(): Promise<Manifest> {
-    const couchDir = `${this.root}/couch`;
+    const couchDir = this.couchDir, pattern = this.layout.notes;
     this.progress(`Looking for BOOX note databases in ${couchDir}…`);
     let couch: TabletEntry[];
     try { couch = await this.files.list(couchDir); }
     catch (e) { throw new TabletUnavailableError(e instanceof Error ? e.message : String(e)); }
-    if (!couch.length) throw new TabletUnavailableError(`This device shows no BOOX note databases in ${couchDir}. If this is your BOOX tablet, give Obsidian "All files access" in Android settings, open the BOOX Notes app once, then sync again.`);
-    this.onAccounts([...new Set(couch.map(e => /^(.+)-[A-Za-z_]+\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u && isAccountId(u)))]);
-    const candidates = couch.map(e => /^(.+)-NOTE_TREE\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u);
-    if (!candidates.length) throw new TabletUnavailableError(`None of the ${couch.length} entries in ${couchDir} is a BOOX note database (<account>-NOTE_TREE.cblite2). Found: ${couch.map(e => e.name).join(", ")}. This firmware may store notes differently: run tablet diagnostics from sync history and report the result on GitHub.`);
+    if (!couch.length) throw new TabletUnavailableError(`This device shows no BOOX note databases in ${couchDir}. If this is your BOOX tablet, give Obsidian "All files access" in Android settings, open the BOOX Notes app once, then sync again. If your tablet keeps them elsewhere, set the BOOX folders in the plugin settings.`);
+    // The notes database name, with {account} matching any account.
+    const [before, after = null] = pattern.split("{account}");
+    const candidates = couch.flatMap(e => after === null
+      ? e.name === pattern ? [FIXED_ACCOUNT] : []
+      : e.name.length > before.length + after.length && e.name.startsWith(before) && e.name.endsWith(after) ? [e.name.slice(before.length, e.name.length - after.length)] : []);
+    const owners = couch.map(e => /^(.+)-[A-Za-z_]+\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u);
+    this.onAccounts([...new Set([...owners, ...(after === null ? [] : candidates)])].filter(isAccountId));
+    if (!candidates.length) throw new TabletUnavailableError(`None of the ${couch.length} entries in ${couchDir} matches the notes database name "${pattern}". Found: ${couch.map(e => e.name).join(", ")}. If your tablet names its databases differently, set the notes, calendar memo and library database names in the plugin settings; tablet diagnostics in sync history show what Obsidian finds.`);
     this.progress(`Found BOOX note databases for: ${candidates.join(", ")}.`);
     // Every account ever signed in keeps its databases; share_user holds the
     // notes written while signed out. Prefer the account edited last, then
@@ -72,8 +99,8 @@ export class TabletSource {
       const rank = [latest < 0 ? 0 : candidate === "share_user" ? 1 : 2, latest];
       if (rank[0] > best[0] || (rank[0] === best[0] && rank[1] > best[1])) { uid = candidate; docs = snapshot; best = rank; }
     }
-    if (!docs) throw new Error(`Obsidian can list the BOOX note databases in ${couchDir} (${candidates.join(", ")}) but cannot see the db.sqlite3 file inside any of them. This usually means Obsidian lacks "All files access": turn it on in Android settings (or off and on again), restart Obsidian, then sync again.`);
-    this.progress(`Reading notes from ${uid}-NOTE_TREE.cblite2 (${docs.notes.length} note records, ${docs.calendar.length} memo records).`);
+    if (!docs) throw new Error(`Obsidian can list the BOOX note databases in ${couchDir} (${candidates.map(c => this.databaseName(c, "notes")).join(", ")}) but cannot see the db.sqlite3 file inside any of them. This usually means Obsidian lacks "All files access": turn it on in Android settings (or off and on again), restart Obsidian, then sync again.`);
+    this.progress(`Reading notes from ${this.databaseName(uid, "notes")} (${docs.notes.length} note records, ${docs.calendar.length} memo records).`);
     docs.library = await this.pdfHighlights(await this.channel(uid, "library") ?? []);
     const items = [
       ...docs.notes.filter(d => d.uniqueId && d.status !== 0).map(d => ({ id: String(d.uniqueId), kind: "note" })),
@@ -136,15 +163,15 @@ export class TabletSource {
   }
 
   // Documents of one channel; null when its database file is not visible.
-  private async channel(uid: string, kind: keyof typeof CHANNELS) {
-    return (await this.database(`${uid}-${CHANNELS[kind]}`))?.map(d => ({ _id: d.id, ...d.body })) ?? null;
+  private async channel(uid: string, kind: Channel) {
+    return (await this.database(this.databaseName(uid, kind)))?.map(d => ({ _id: d.id, ...d.body })) ?? null;
   }
 
   // Couchbase Lite writes the WAL continuously and checkpoints it into the
   // database file. Read the WAL on both sides of the database read; a changed
   // WAL header means a checkpoint happened in between, so read again.
   private async database(name: string) {
-    const dir = `${this.root}/couch/${name}.cblite2`;
+    const dir = `${this.couchDir}/${name}`;
     const names = new Set((await this.files.list(dir)).map(e => e.name));
     if (!names.has("db.sqlite3")) return null;
     const readWal = () => names.has("db.sqlite3-wal") ? this.files.read(`${dir}/db.sqlite3-wal`) : Promise.resolve(undefined);
@@ -154,12 +181,12 @@ export class TabletSource {
       const after = await readWal();
       if (sameWalHeader(before, after)) return readCblDocs(db, after);
     }
-    throw new Error(`BOOX kept writing to ${name}.cblite2 while it was being read (3 attempts). Wait until the BOOX app finishes saving, then sync again.`);
+    throw new Error(`BOOX kept writing to ${name} while it was being read (3 attempts). Wait until the BOOX app finishes saving, then sync again.`);
   }
 
   // Map the tablet's layout onto the cloud key layout the renderer reads:
-  // document/<id>/<sub>/<file> → <uid>/<kind>/<id>/<sub>/<file>,
-  // point/<id>/<layer>/<file> → <uid>/<kind>/<id>/point/<file>.
+  // <documents>/<id>/<sub>/<file> → <uid>/<kind>/<id>/<sub>/<file>,
+  // <points>/<id>/<layer>/<file> → <uid>/<kind>/<id>/point/<file>.
   private async listItem(uid: string, kind: string, id: string): Promise<CloudObject[]> {
     const out: CloudObject[] = [];
     const add = (sub: string, dir: string, entries: TabletEntry[]) => {
@@ -171,12 +198,13 @@ export class TabletSource {
       }
     };
     for (const sub of ["shape", "pageModel/pb", "virtual/page/pb"]) {
-      const dir = `${this.root}/document/${id}/${sub}`;
+      const dir = `${resolveTabletPath(this.layout.root, this.layout.documents)}/${id}/${sub}`;
       add(sub, dir, await this.files.list(dir));
     }
-    for (const layer of await this.files.list(`${this.root}/point/${id}`)) {
+    const points = resolveTabletPath(this.layout.root, this.layout.points);
+    for (const layer of await this.files.list(`${points}/${id}`)) {
       if (layer.type !== "directory") continue;
-      const dir = `${this.root}/point/${id}/${layer.name}`;
+      const dir = `${points}/${id}/${layer.name}`;
       add("point", dir, await this.files.list(dir));
     }
     return out;
