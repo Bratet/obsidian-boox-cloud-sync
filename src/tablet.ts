@@ -25,6 +25,12 @@ const pdfCache = new Map<string, { stamp: string; docs: CloudDoc[] | null }>();
 // vault, or a tablet without "All files access". Background syncs stay quiet.
 export class TabletUnavailableError extends Error {}
 
+// Database name prefixes that are BOOX account IDs, as opposed to share_user
+// or a named store: IDs always contain digits.
+export function isAccountId(prefix: string): boolean {
+  return /\d/.test(prefix) && prefix.length >= 6;
+}
+
 // Reads notebooks, memos and highlights from the BOOX apps' own files — the
 // same data the BOOX cloud mirrors, including what never uploaded.
 export class TabletSource {
@@ -34,26 +40,36 @@ export class TabletSource {
 
   private root = TABLET_ROOT;
 
-  constructor(private files: TabletFiles, private progress: (message: string) => void = () => {}) {}
+  // onAccounts receives every account ID found on the device as soon as the
+  // databases are listed, so callers can hide them from saved logs.
+  constructor(private files: TabletFiles, private progress: (message: string) => void = () => {}, private onAccounts: (uids: string[]) => void = () => {}) {}
 
   async sources(): Promise<Manifest> {
-    this.progress("Reading BOOX note databases…");
+    const couchDir = `${this.root}/couch`;
+    this.progress(`Looking for BOOX note databases in ${couchDir}…`);
     let couch: TabletEntry[];
-    try { couch = await this.files.list(`${this.root}/couch`); }
+    try { couch = await this.files.list(couchDir); }
     catch (e) { throw new TabletUnavailableError(e instanceof Error ? e.message : String(e)); }
-    const candidates = couch
-      .map(e => /^(.+)-NOTE_TREE\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u && u !== "share_user");
-    // Every account ever signed in keeps its databases. The one in use is the
-    // one whose notes or memos were edited last.
-    let uid = "", docs: Snapshot | null = null, newest = -1;
+    if (!couch.length) throw new TabletUnavailableError(`This device shows no BOOX note databases in ${couchDir}. If this is your BOOX tablet, give Obsidian "All files access" in Android settings, open the BOOX Notes app once, then sync again.`);
+    this.onAccounts([...new Set(couch.map(e => /^(.+)-[A-Za-z_]+\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u && isAccountId(u)))]);
+    const candidates = couch.map(e => /^(.+)-NOTE_TREE\.cblite2$/.exec(e.name)?.[1]).filter((u): u is string => !!u);
+    if (!candidates.length) throw new TabletUnavailableError(`None of the ${couch.length} entries in ${couchDir} is a BOOX note database (<account>-NOTE_TREE.cblite2). Found: ${couch.map(e => e.name).join(", ")}. This firmware may store notes differently: run tablet diagnostics from sync history and report the result on GitHub.`);
+    this.progress(`Found BOOX note databases for: ${candidates.join(", ")}.`);
+    // Every account ever signed in keeps its databases; share_user holds the
+    // notes written while signed out. Prefer the account edited last, then
+    // share_user, then any readable database, even an empty one.
+    let uid = "", docs: Snapshot | null = null, best = [-1, -1];
     for (const candidate of candidates) {
-      const snapshot: Snapshot = { notes: [], library: [], messages: [], calendar: [] };
-      for (const kind of ["notes", "calendar"] as const) snapshot[kind] = await this.channel(candidate, kind);
+      const notes = await this.channel(candidate, "notes"), calendar = await this.channel(candidate, "calendar");
+      if (!notes && !calendar) continue;
+      const snapshot: Snapshot = { notes: notes ?? [], library: [], messages: [], calendar: calendar ?? [] };
       const latest = Math.max(-1, ...[...snapshot.notes, ...snapshot.calendar].map(d => Number(d.updatedAt) || 0));
-      if (latest > newest) { uid = candidate; docs = snapshot; newest = latest; }
+      const rank = [latest < 0 ? 0 : candidate === "share_user" ? 1 : 2, latest];
+      if (rank[0] > best[0] || (rank[0] === best[0] && rank[1] > best[1])) { uid = candidate; docs = snapshot; best = rank; }
     }
-    if (!docs) throw new TabletUnavailableError(`No BOOX note databases found in ${this.root}/couch. On a BOOX tablet, open the Notes app once.`);
-    docs.library = await this.pdfHighlights(await this.channel(uid, "library"));
+    if (!docs) throw new Error(`Obsidian can list the BOOX note databases in ${couchDir} (${candidates.join(", ")}) but cannot see the db.sqlite3 file inside any of them. This usually means Obsidian lacks "All files access": turn it on in Android settings (or off and on again), restart Obsidian, then sync again.`);
+    this.progress(`Reading notes from ${uid}-NOTE_TREE.cblite2 (${docs.notes.length} note records, ${docs.calendar.length} memo records).`);
+    docs.library = await this.pdfHighlights(await this.channel(uid, "library") ?? []);
     const items = [
       ...docs.notes.filter(d => d.uniqueId && d.status !== 0).map(d => ({ id: String(d.uniqueId), kind: "note" })),
       ...docs.calendar.filter(d => d.uniqueId && d.associateDate).map(d => ({ id: String(d.uniqueId), kind: "calendar" })),
@@ -73,14 +89,14 @@ export class TabletSource {
   }
 
   async object(ref: string): Promise<ArrayBuffer> {
-    if (!this.manifest) throw new Error("Read the tablet before rendering.");
+    if (!this.manifest) throw new Error("Cannot export before the tablet's notes are read. Sync again.");
     const rendered = await renderHandwritingRef(ref, this.manifest, (kind, id) => this.objects.get(`${kind}/${id}`) ?? [], async key => {
       const path = this.paths.get(key);
-      if (!path) throw new Error("BOOX page file is missing. Sync again in a moment.");
+      if (!path) throw new Error(`Page file ${key.split("/").pop()} was not on the tablet when its notes were read; BOOX may still be saving it. Sync again in a moment.`);
       const bytes = await this.files.read(path);
       return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     }, this.progress);
-    if (!rendered) throw new Error("Attachments are only available from the BOOX cloud.");
+    if (!rendered) throw new Error(`${ref} is an attachment. Attachments are only available with the BOOX cloud source.`);
     return rendered;
   }
 
@@ -104,15 +120,19 @@ export class TabletSource {
           found = await readPdfHighlights(await this.files.read(path), book.uniqueId);
           pdfCache.set(path, { stamp, docs: found });
         }
-      } catch { continue; }
+      } catch (e) {
+        this.progress(`Could not read highlights from the file of ${book.name ?? "a book"} (${e instanceof Error ? e.message : String(e)}); using the highlights in the BOOX library database instead.`);
+        continue;
+      }
       if (!found) continue;
       out = [...out.filter(d => d.documentId !== book.uniqueId || !(d.quote || d.note)), ...found];
     }
     return out;
   }
 
+  // Documents of one channel; null when its database file is not visible.
   private async channel(uid: string, kind: keyof typeof CHANNELS) {
-    return (await this.database(`${uid}-${CHANNELS[kind]}`)).map(d => ({ _id: d.id, ...d.body }));
+    return (await this.database(`${uid}-${CHANNELS[kind]}`))?.map(d => ({ _id: d.id, ...d.body })) ?? null;
   }
 
   // Couchbase Lite writes the WAL continuously and checkpoints it into the
@@ -121,7 +141,7 @@ export class TabletSource {
   private async database(name: string) {
     const dir = `${this.root}/couch/${name}.cblite2`;
     const names = new Set((await this.files.list(dir)).map(e => e.name));
-    if (!names.has("db.sqlite3")) return [];
+    if (!names.has("db.sqlite3")) return null;
     const readWal = () => names.has("db.sqlite3-wal") ? this.files.read(`${dir}/db.sqlite3-wal`) : Promise.resolve(undefined);
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await readWal();
@@ -129,7 +149,7 @@ export class TabletSource {
       const after = await readWal();
       if (sameWalHeader(before, after)) return readCblDocs(db, after);
     }
-    throw new Error("BOOX was saving notes during the sync. Sync again in a moment.");
+    throw new Error(`BOOX kept writing to ${name}.cblite2 while it was being read (3 attempts). Wait until the BOOX app finishes saving, then sync again.`);
   }
 
   // Map the tablet's layout onto the cloud key layout the renderer reads:

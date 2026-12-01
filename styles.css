@@ -1,0 +1,5 @@
+/* Sync history window: each run's log fills the modal width. */
+.boox-sync-log {
+  width: 100%;
+  max-width: 100%;
+}

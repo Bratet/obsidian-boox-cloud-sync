@@ -39,7 +39,7 @@ export class ConnectModal extends Modal {
     try {
       if (!this.sent) {
         await new BooxClient(this.region, this.plugin.transport).sendCode(this.email);
-        this.sent = true; this.message = "Code sent. Check your inbox."; return;
+        this.sent = true; this.message = `Code sent to ${this.email}. Check your inbox and spam folder; it can take a minute to arrive.`; return;
       } else {
         const session = await new BooxClient(this.region, this.plugin.transport).login(this.email, this.code, this.region);
         if (this.closed) return;
@@ -47,7 +47,7 @@ export class ConnectModal extends Modal {
       }
       new Notice("BOOX connected. Starting sync."); this.close(); this.onDone();
       void this.plugin.runSync("manual");
-    } catch (e: unknown) { this.message = e instanceof Error && e.message ? e.message : "Could not connect. Try again."; }
+    } catch (e: unknown) { this.message = e instanceof Error && e.message ? e.message : `Could not ${this.sent ? "sign in" : "send the code"}. Check your connection and try again.`; }
     finally { this.busy = false; if (!this.closed) this.render(); }
   }
 }

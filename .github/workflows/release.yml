@@ -1,8 +1,9 @@
 name: Release
 
 # Obsidian installs a plugin from a GitHub release whose tag is exactly the
-# manifest version (no `v` prefix), with main.js and manifest.json attached as
-# individual assets — not a source zip. Pushing the tag produces exactly that.
+# manifest version (no `v` prefix), with main.js, manifest.json and styles.css
+# attached as individual assets — not a source zip. Pushing the tag produces
+# exactly that.
 on:
   push:
     tags: ["*"]
@@ -50,4 +51,4 @@ jobs:
           gh release create "$tag" \
             --title "$tag" \
             --generate-notes \
-            main.js manifest.json
+            main.js manifest.json styles.css

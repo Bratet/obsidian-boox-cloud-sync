@@ -52,6 +52,18 @@ describe("direct BOOX client", () => {
     await expect(new BooxClient("eur", f.transport, "t").me()).rejects.toBeInstanceOf(BooxApiError);
     await expect(new BooxClient("eur", f.transport, "t").me()).rejects.toThrow("expired");
   });
+  it("does not blame the verification code when a sync request is rejected", async () => {
+    const f = fake(() => ({ text: JSON.stringify({ result_code: 9, message: "private-token" }) }));
+    const error = await new BooxClient("eur", f.transport, "t").me().then(() => { throw new Error("expected a rejection"); }, (e: unknown) => e as Error);
+    expect(error.message).toContain("reading your BOOX account (BOOX code 9)");
+    expect(error.message).not.toMatch(/verification code|private-token/);
+  });
+  it("names the operation when the network request fails, without retrying", async () => {
+    let calls = 0;
+    const client = new BooxClient("eur", async () => { calls++; throw new Error("net::ERR_INTERNET_DISCONNECTED"); });
+    await expect(client.me()).rejects.toThrow("Could not reach BOOX while reading your BOOX account: net::ERR_INTERNET_DISCONNECTED.");
+    expect(calls).toBe(1);
+  });
   it("stops waiting when a BOOX request never completes", async () => {
     vi.useFakeTimers();
     try {
@@ -91,7 +103,7 @@ describe("direct BOOX client", () => {
   });
   it("fails closed when BOOX sends an incomplete channel", async () => {
     const f = fake(r => r.url.endsWith("users/me") ? response({ uid: "u" }) : r.url.endsWith("users/syncToken") ? response({ session_id: "cookie" }) : { text: "{}" });
-    await expect(new BooxClient("eur", f.transport, "t").sources()).rejects.toThrow("Incomplete");
+    await expect(new BooxClient("eur", f.transport, "t").sources()).rejects.toThrow("incomplete notes change feed");
   });
   it("keeps recently reused data when the cache fills", async () => {
     const bytes = new ArrayBuffer(10 * 1024 * 1024);
@@ -118,5 +130,14 @@ describe("direct BOOX client", () => {
       expect(calls.filter(r => r.url.endsWith("config/stss"))).toHaveLength(2);
       expect(calls.filter(r => r.url.endsWith("config/buckets"))).toHaveLength(2);
     } finally { vi.useRealTimers(); }
+  });
+  it("reports a storage refusal after one credential refresh without calling it an expired login", async () => {
+    const { client, calls } = await storageClient(["A"], () => ({ status: 403, text: "sensitive upstream content" }));
+    const error = await client.object("A").then(() => { throw new Error("expected a rejection"); }, (e: unknown) => e as BooxApiError);
+    expect(error).toBeInstanceOf(BooxApiError);
+    expect(error.message).toMatch(/^BOOX cloud storage refused access \(HTTP 403\) while downloading A\./);
+    expect(error.message).not.toMatch(/expired|sensitive/);
+    expect(calls.filter(r => r.url.endsWith("/A"))).toHaveLength(2);
+    expect(calls.filter(r => r.url.endsWith("config/stss"))).toHaveLength(2);
   });
 });

@@ -22,7 +22,7 @@ try {
   assert.equal(await page.evaluate(() => window.plugin.settings.notebookName), "{title} - {id}");
   await page.getByLabel("Sync folder", { exact: true }).fill("../outside"); await page.getByLabel("Sync folder", { exact: true }).blur();
   assert.equal(await page.evaluate(() => window.plugin.settings.syncFolder), "BOOX");
-  assert.match(await page.locator(".setting", { has: page.locator(".name", { hasText: /^Sync folder$/ }) }).locator(".error").textContent(), /vault-relative/);
+  assert.match(await page.locator(".setting", { has: page.locator(".name", { hasText: /^Sync folder$/ }) }).locator(".error").textContent(), /relative to the vault root/);
   await page.screenshot({ path: `${dir}/settings.png`, fullPage: true });
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.getByLabel("Region", { exact: true }).selectOption("push");
