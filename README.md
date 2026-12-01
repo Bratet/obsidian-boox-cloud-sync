@@ -72,9 +72,23 @@ Requires Obsidian 1.13.0 or newer. Older Obsidian versions are offered release 1
 
 The plugin reads the tablet when Obsidian starts, every sync interval, and whenever Obsidian comes back to the foreground.
 
-It looks for the BOOX files in `/storage/emulated/0/.ksync`. If your tablet keeps them elsewhere, set **BOOX data folder** in the plugin settings; tablet diagnostics show what Obsidian finds in that folder.
-
 Run it on the tablet only. If your vault sync also copies plugins and their settings to your other devices (Obsidian Sync does), the plugin stays idle on them: computers never read the tablet source, and an Android phone without BOOX notes skips it quietly (only **Sync now** reports why). The exports arrive through vault sync. Don't change the source on another device: the change syncs back to the tablet.
+
+### BOOX folders on the tablet
+
+The plugin reads these locations on the BOOX device. Each is a setting under **BOOX folders on the tablet**, shown when **Read notes from** is **This tablet**. Change them only if your device keeps its files elsewhere; run tablet diagnostics to see what Obsidian finds.
+
+| Setting | Default | What it holds |
+| --- | --- | --- |
+| BOOX data folder | `/storage/emulated/0/.ksync` | Everything below |
+| Database folder | `couch` | The note, memo and library databases |
+| Notes database | `{account}-NOTE_TREE.cblite2` | Notebooks and folders |
+| Calendar memo database | `{account}-CALENDAR_TREE.cblite2` | Calendar memos |
+| Library database | `{account}-READER_LIBRARY.cblite2` | Books and highlights |
+| Handwriting page folder | `document` | Page files of each notebook and memo |
+| Handwriting stroke folder | `point` | Stroke files of each page |
+
+Folders are relative to the BOOX data folder unless they start with `/`. In database names, `{account}` stands for the BOOX account ID, or `share_user` for notes written while signed out; the plugin finds the account by matching the notes database name. A notes database name without `{account}` is read as a single account. The settings are part of the plugin settings, so you can also set them on a computer if your vault sync copies plugin settings to the tablet.
 
 ## Set up: BOOX cloud
 
@@ -133,9 +147,9 @@ Changes to names and formats apply at the next sync, and unchanged files move to
 
 | Message starts with | What to do |
 | --- | --- |
-| This device shows no BOOX note databases in `…/.ksync/couch` | Give Obsidian **All files access** in Android settings, open the BOOX Notes app once, then sync again. |
+| This device shows no BOOX note databases in `…/.ksync/couch` | Give Obsidian **All files access** in Android settings, open the BOOX Notes app once, then sync again. If your device keeps its databases elsewhere, change **BOOX data folder** or **Database folder**. |
 | Obsidian can list the BOOX note databases … but cannot see the db.sqlite3 file | **All files access** is probably missing or was revoked. Turn it off and on again, restart Obsidian, then sync again. |
-| None of the … entries in `…/.ksync/couch` is a BOOX note database | Your firmware may store notes differently. Run tablet diagnostics (below) and [open an issue](https://github.com/Bratet/obsidian-boox-cloud-sync/issues) with the result. |
+| None of the … entries in `…/.ksync/couch` matches the notes database name | Your device names its databases differently. Run tablet diagnostics (below), then set **Notes database**, **Calendar memo database** and **Library database** to the names it lists. If that doesn't help, [open an issue](https://github.com/Bratet/obsidian-boox-cloud-sync/issues) with the result. |
 
 Open **Settings → BOOX Notes Sync → Sync history → View logs**, or run **View sync history**, to inspect timestamped progress and errors for tablet and cloud syncs. The last 20 runs are saved in `sync-history.json` in the plugin's folder, separate from its settings: Obsidian Sync doesn't copy that file, so each device keeps its own history. Each run keeps its latest 300 lines, up to 64,000 characters. Automatic syncs that can't run on a device (the tablet source on a computer, for example) record nothing; **Sync now** records why it skipped. Use **Copy log** to share a run or **Clear history** to remove saved logs. Account IDs are replaced with `account-1`, `[account]` and so on, but logs can contain note titles and file paths: review them before sharing. Other sync tools and backups that copy the whole plugin folder may copy this history.
 

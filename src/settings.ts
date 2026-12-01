@@ -1,12 +1,12 @@
 import { App, PluginSettingTab, Notice, Platform, type ButtonComponent, type SettingDefinitionItem, type SettingGroupItem } from "obsidian";
 import type BooxSyncPlugin from "./main";
 import type { BooxSettings } from "./types";
-import { TABLET_ROOT, isTabletRoot } from "./tablet";
+import { DEFAULT_LAYOUT, isDatabaseName, isTabletFolder, isTabletRoot } from "./tablet";
 import { ConnectModal } from "./connect-modal";
 import { safeFolder, nameFromTemplate, formatDate } from "./paths";
 
 export { DEFAULT_SETTINGS } from "./preferences";
-type TextSetting = "syncFolder" | "tabletRoot" | "highlightsFolder" | "notebooksFolder" | "memosFolder" | "filesFolder" | "notebookName" | "highlightName" | "memoName" | "attachmentName" | "pageName" | "dateFormat";
+type TextSetting = "syncFolder" | "tabletRoot" | "tabletDatabases" | "tabletNotes" | "tabletCalendar" | "tabletLibrary" | "tabletDocuments" | "tabletPoints" | "highlightsFolder" | "notebooksFolder" | "memosFolder" | "filesFolder" | "notebookName" | "highlightName" | "memoName" | "attachmentName" | "pageName" | "dateFormat";
 type ToggleSetting = { [K in keyof BooxSettings]-?: NonNullable<BooxSettings[K]> extends boolean ? K : never }[keyof BooxSettings];
 const FOLDERS: Record<string, true> = { syncFolder: true, highlightsFolder: true, notebooksFolder: true, memosFolder: true, filesFolder: true };
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
@@ -47,6 +47,12 @@ export class BooxSettingTab extends PluginSettingTab {
       if (!v) throw new Error("Enter a naming template."); nameFromTemplate(v, values);
       if (key === "pageName" && !v.includes("{page}")) throw new Error("Page names must include {page}.");
     });
+    const tabletFolder = (key: TextSetting, name: string, fallback: string) => text(key, name, `Default: ${fallback}`, v => {
+      if (!isTabletFolder(v)) throw new Error(`Enter a folder such as ${fallback}, without a trailing slash or ".." segments.`);
+    });
+    const tabletDatabase = (key: TextSetting, name: string, fallback: string) => text(key, name, `Default: ${fallback}`, v => {
+      if (!isDatabaseName(v)) throw new Error(`Enter a database folder name such as ${fallback}: no "/", and {account} at most once.`);
+    });
     return [
       { type: "group", heading: "BOOX source", items: [
         { name: "Read notes from",
@@ -56,9 +62,6 @@ export class BooxSettingTab extends PluginSettingTab {
           setting.setDesc("In Android settings, give Obsidian \"All files access\": the BOOX apps keep notes in the hidden .ksync folder, outside the vault. Keep Obsidian unfrozen in the BOOX freeze settings. Open sync history to run tablet diagnostics.");
           setting.addButton(b => b.setButtonText("View sync history").onClick(() => this.plugin.showSyncHistory()));
         } },
-        { ...text("tabletRoot", "BOOX data folder", `Where the BOOX apps keep notes on this tablet. Default: ${TABLET_ROOT}. Change it only if your tablet keeps the .ksync folder elsewhere; tablet diagnostics show what Obsidian finds there.`,
-          v => { if (!isTabletRoot(v)) throw new Error(`Enter an absolute folder path such as ${TABLET_ROOT}, without a trailing slash or ".." segments.`); }),
-          visible: () => s.source === "tablet" && Platform.isAndroidApp },
         { name: "Connection", visible: () => s.source === "cloud", render: setting => {
           setting.setDesc(this.plugin.connected ? `Connected as ${s.account?.email || s.account?.uid}`
             : s.account ? `Not connected on this device: no saved login for ${s.account.email || s.account.uid} in this device's keychain. Select Connect again.`
@@ -87,6 +90,18 @@ export class BooxSettingTab extends PluginSettingTab {
         { name: "Sync history", desc: "Recent runs, progress, errors and tablet diagnostics. Saved on this device only; no notes are created.", render: setting => {
           setting.addButton(b => b.setButtonText("View logs").onClick(() => this.plugin.showSyncHistory()));
         } },
+      ] },
+      // Shown on every device: the paths are on the BOOX tablet, and vault sync
+      // carries them there when it copies plugin settings.
+      { type: "group", heading: "BOOX folders on the tablet", visible: () => s.source === "tablet", items: [
+        { name: "Where the plugin looks", searchable: false, desc: `Change these only if your BOOX device keeps its files elsewhere. Folders are relative to the BOOX data folder unless they start with "/". In database names, {account} stands for your BOOX account ID (share_user when signed out).${Platform.isAndroidApp ? " Tablet diagnostics in sync history show the folders and databases Obsidian finds." : " Only Obsidian on the tablet reads them; your vault sync must copy plugin settings for changes made here to reach the tablet."}` },
+        text("tabletRoot", "BOOX data folder", `Default: ${DEFAULT_LAYOUT.root}`, v => { if (!isTabletRoot(v)) throw new Error(`Enter an absolute folder path such as ${DEFAULT_LAYOUT.root}, without a trailing slash or ".." segments.`); }),
+        tabletFolder("tabletDatabases", "Database folder", DEFAULT_LAYOUT.databases),
+        tabletDatabase("tabletNotes", "Notes database", DEFAULT_LAYOUT.notes),
+        tabletDatabase("tabletCalendar", "Calendar memo database", DEFAULT_LAYOUT.calendar),
+        tabletDatabase("tabletLibrary", "Library database (books and highlights)", DEFAULT_LAYOUT.library),
+        tabletFolder("tabletDocuments", "Handwriting page folder", DEFAULT_LAYOUT.documents),
+        tabletFolder("tabletPoints", "Handwriting stroke folder", DEFAULT_LAYOUT.points),
       ] },
       { type: "group", heading: "Sync", items: [
         { name: "Sync folder", desc: "Vault folder for BOOX content. Changing it starts a separate mirror; existing files stay in the old folder.",

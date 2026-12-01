@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { TabletSource, TabletUnavailableError, type TabletEntry, type TabletFiles } from "./tablet";
+import { DEFAULT_LAYOUT, TabletSource, TabletUnavailableError, type TabletEntry, type TabletFiles } from "./tablet";
 
 // Database bytes are JSON lists of document bodies; SQLite and Fleece decoding have their own tests.
 vi.mock("./cblite", () => ({
@@ -65,6 +65,32 @@ describe("tablet source picking the note database", () => {
   it("reads from a BOOX data folder set in the settings", async () => {
     const source = tablet({ acct: [{ uniqueId: "n1", updatedAt: 1 }] }, "/storage/emulated/10/.ksync");
     await expect(new TabletSource(source).sources()).rejects.toBeInstanceOf(TabletUnavailableError);
-    expect((await new TabletSource(source, undefined, undefined, "/storage/emulated/10/.ksync").sources()).account.uid).toBe("acct");
+    expect((await new TabletSource(source, undefined, undefined, { ...DEFAULT_LAYOUT, root: "/storage/emulated/10/.ksync" }).sources()).account.uid).toBe("acct");
+  });
+  // A device that names and places everything differently.
+  it("reads databases and handwriting from the folders and names set in the settings", async () => {
+    const layout = { root: "/sdcard/boox", databases: "/data/notes-db", notes: "notes.cblite2", calendar: "memos.cblite2", library: "books.cblite2", documents: "pages", points: "/sdcard/strokes" };
+    const bodies: Record<string, unknown[]> = {
+      "/data/notes-db/notes.cblite2/db.sqlite3": [{ uniqueId: "n1", title: "Plan", type: 1, updatedAt: 1 }],
+      "/data/notes-db/memos.cblite2/db.sqlite3": [],
+    };
+    const listed: string[] = [];
+    const files: TabletFiles = {
+      list: path => {
+        listed.push(path);
+        if (path === "/data/notes-db") return Promise.resolve([dir("notes.cblite2"), dir("memos.cblite2")]);
+        return Promise.resolve(`${path}/db.sqlite3` in bodies ? [{ name: "db.sqlite3", type: "file" as const, size: 0, mtime: 0 }] : []);
+      },
+      read: path => Promise.resolve(new TextEncoder().encode(JSON.stringify(bodies[path]))),
+    };
+    const manifest = await new TabletSource(files, undefined, undefined, layout).sources();
+    expect(manifest.account.uid).toBe("device");
+    expect(listed).toContain("/sdcard/boox/pages/n1/shape");
+    expect(listed).toContain("/sdcard/strokes/n1");
+    expect(listed).toContain("/data/notes-db/books.cblite2");
+  });
+  it("names the configured notes database when no database matches it", async () => {
+    const couch = files(path => Promise.resolve(path.endsWith("/couch") ? [dir("abc-NOTE_TREE.cblite2")] : []));
+    await expect(new TabletSource(couch, undefined, undefined, { ...DEFAULT_LAYOUT, notes: "{account}-NOTES.cblite2" }).sources()).rejects.toThrow(/"\{account\}-NOTES\.cblite2"/);
   });
 });

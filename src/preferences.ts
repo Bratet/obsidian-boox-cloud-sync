@@ -1,9 +1,11 @@
 import type { BooxSettings } from "./types";
-import { TABLET_ROOT, isTabletRoot } from "./tablet";
+import { DEFAULT_LAYOUT, isDatabaseName, isTabletFolder, isTabletRoot, type TabletLayout } from "./tablet";
 import type { Session } from "./credentials";
 
 export const DEFAULT_SETTINGS: BooxSettings = {
-  source: "cloud", tabletRoot: TABLET_ROOT, region: "eur", account: null, syncFolder: "BOOX", intervalMinutes: 15,
+  source: "cloud", region: "eur", account: null, syncFolder: "BOOX", intervalMinutes: 15,
+  tabletRoot: DEFAULT_LAYOUT.root, tabletDatabases: DEFAULT_LAYOUT.databases, tabletNotes: DEFAULT_LAYOUT.notes,
+  tabletCalendar: DEFAULT_LAYOUT.calendar, tabletLibrary: DEFAULT_LAYOUT.library, tabletDocuments: DEFAULT_LAYOUT.documents, tabletPoints: DEFAULT_LAYOUT.points,
   syncHighlights: true, syncNotebooks: true, syncMemos: true, syncFiles: true, deleteRemoved: false,
   highlightsFolder: "Highlights", notebooksFolder: "Notebooks", memosFolder: "Calendar memo", filesFolder: "Files",
   notebookName: "{title}", highlightName: "{title}", memoName: "{date}", attachmentName: "{title}", pageName: "{title}_{page}",
@@ -25,10 +27,21 @@ export function restorePreferences(raw: unknown, stored: Session | null = null):
   if (!["eur", "push"].includes(settings.region || "")) settings.region = "eur";
   if (!["pdf", "png"].includes(settings.exportFormat || "")) settings.exportFormat = "pdf";
   if (!["cloud", "tablet"].includes(settings.source || "")) settings.source = "cloud";
-  if (!isTabletRoot(settings.tabletRoot ?? "")) settings.tabletRoot = TABLET_ROOT;
+  for (const [key, valid] of [["tabletRoot", isTabletRoot], ["tabletDatabases", isTabletFolder], ["tabletDocuments", isTabletFolder], ["tabletPoints", isTabletFolder],
+    ["tabletNotes", isDatabaseName], ["tabletCalendar", isDatabaseName], ["tabletLibrary", isDatabaseName]] as const)
+    if (!valid(settings[key] ?? "")) Object.assign(settings, { [key]: DEFAULT_SETTINGS[key] });
   if (stored) {
     settings.region = stored.region;
     settings.account = { uid: stored.uid || null, email: stored.email || null };
   } else settings.account = null;
   return { settings, session: stored };
+}
+
+// The tablet locations from the settings, defaults for any left unset.
+export function tabletLayout(s: BooxSettings): TabletLayout {
+  return {
+    root: s.tabletRoot ?? DEFAULT_LAYOUT.root, databases: s.tabletDatabases ?? DEFAULT_LAYOUT.databases,
+    notes: s.tabletNotes ?? DEFAULT_LAYOUT.notes, calendar: s.tabletCalendar ?? DEFAULT_LAYOUT.calendar, library: s.tabletLibrary ?? DEFAULT_LAYOUT.library,
+    documents: s.tabletDocuments ?? DEFAULT_LAYOUT.documents, points: s.tabletPoints ?? DEFAULT_LAYOUT.points,
+  };
 }
