@@ -11,10 +11,13 @@ const plugin = {
   disconnect: async () => { plugin.connected = false; settings.account = null; },
   lock: () => { plugin.connected = false; },
   runSync: async () => { plugin.status = "Sync finished."; },
+  showSyncHistory: () => {},
+  checkTabletDevice: async () => ({ ok: false, message: "This device isn't the BOOX tablet: Obsidian is running on macOS, so it never reads these folders." }),
   transport: async req => ({ status: 200, arrayBuffer: new ArrayBuffer(0), text: JSON.stringify(req.url.endsWith("users/me") ? { data: { uid: "synthetic", email: "test@example.com" } } : req.url.endsWith("signupByPhoneOrEmail") ? { data: { token: "synthetic-session" } } : { result_code: 0 }) }),
 };
 window.plugin = plugin;
-new BooxSettingTab({ vault: { configDir: ".obsidian" } }, plugin).update();
+window.settingTab = new BooxSettingTab({ vault: { configDir: ".obsidian" } }, plugin);
+window.settingTab.update();
 const data = name => Uint8Array.from(atob(fixture[name]), c => c.charCodeAt(0)).buffer;
 window.renderFixture = async () => {
   const keys = ["u/note/n/point/L1#D#points", "u/note/n/shape/L1#S#1.zip", "u/note/n/pageModel/pb/P"];

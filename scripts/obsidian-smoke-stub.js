@@ -1,5 +1,6 @@
 // Minimal DOM harness for exercising native Obsidian controls in a real browser.
 HTMLElement.prototype.empty = function () { this.replaceChildren(); };
+HTMLElement.prototype.toggleClass = function (cls, on) { this.classList.toggle(cls, on); };
 HTMLElement.prototype.createEl = function (tag, options = {}) {
   const el = document.createElement(tag); el.textContent = options.text || "";
   for (const [key, value] of Object.entries(options.attr || {})) el.setAttribute(key, value);
@@ -29,7 +30,10 @@ export class PluginSettingTab {
     }
   }
   renderItem(def) {
-    if (def.type === "group") { new Setting(this.containerEl).setName(def.heading).setHeading(); for (const item of def.items) this.renderItem(item); return; }
+    if (def.type === "group") {
+      if (evaluate(def.visible) === false) return;
+      new Setting(this.containerEl).setName(def.heading).setHeading(); for (const item of def.items) this.renderItem(item); return;
+    }
     const setting = new Setting(this.containerEl).setName(def.name).setDesc(def.desc ?? "");
     const entry = { def, setting }; this.rendered.push(entry);
     if (def.render) entry.cleanup = def.render(setting);
@@ -63,6 +67,7 @@ export class Setting {
     this.info.append(this.name, this.desc, this.error); this.controls = document.createElement("div"); this.controls.className = "controls";
     this.el.append(this.info, this.controls); parent.append(this.el);
   }
+  get settingEl() { return this.el; }
   setName(t) { this.name.textContent = t; return this; }
   setDesc(t) { this.desc.textContent = t; return this; }
   setError(t) { this.error.textContent = t; return this; }

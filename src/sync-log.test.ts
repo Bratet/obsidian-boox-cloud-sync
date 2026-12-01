@@ -123,3 +123,29 @@ describe("plugin sync logs", () => {
     expect(mocks.saved).toBeUndefined();
   });
 });
+
+// The BOOX folder settings show this check, so users know when the device
+// they edit them on can't use them.
+describe("tablet device check", () => {
+  const android = (readdir: (o: { path: string }) => Promise<{ files: { name: string; type: string; size: number; mtime: number }[] }>) =>
+    vi.stubGlobal("window", { Capacitor: { convertFileSrc: (s: string) => s, Plugins: { Filesystem: { readdir } } } });
+  it("warns that a computer isn't the tablet", async () => {
+    Platform.isAndroidApp = false; Platform.isMacOS = true;
+    const check = await plugin().checkTabletDevice();
+    expect(check.ok).toBe(false);
+    expect(check.message).toContain("isn't the BOOX tablet: Obsidian is running on macOS");
+  });
+  it("warns when an Android device shows nothing in the database folder", async () => {
+    android(() => Promise.reject(new Error("Directory does not exist")));
+    const check = await plugin().checkTabletDevice();
+    expect(check).toMatchObject({ ok: false });
+    expect(check.message).toContain("sees nothing in /storage/emulated/0/.ksync/couch");
+  });
+  it("confirms databases at the configured folder", async () => {
+    const paths: string[] = [];
+    android(o => { paths.push(o.path); return Promise.resolve({ files: [{ name: "x-NOTE_TREE.cblite2", type: "directory", size: 0, mtime: 0 }] }); });
+    const p = plugin(); p.settings.tabletRoot = "/sdcard/boox";
+    expect(await p.checkTabletDevice()).toMatchObject({ ok: true });
+    expect(paths).toEqual(["file:///sdcard/boox/couch"]);
+  });
+});

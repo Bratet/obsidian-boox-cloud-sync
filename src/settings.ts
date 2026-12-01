@@ -27,8 +27,9 @@ export class BooxSettingTab extends PluginSettingTab {
       : typeof value === "string" && key !== "highlightTemplate" ? value.trim() : value;
     try { await this.plugin.saveSettings(); } catch (e: unknown) { new Notice(`BOOX: could not save settings: ${message(e)}`); }
     if (key === "intervalMinutes") this.plugin.rescheduleInterval();
-    // The connection rows and the source options depend on the source.
-    if (key === "source") this.update();
+    // The connection rows and the source options depend on the source, and
+    // the device check on the BOOX folders.
+    if (key === "source" || key.startsWith("tablet")) this.update();
   }
 
   getSettingDefinitions(): SettingDefinitionItem[] {
@@ -94,7 +95,14 @@ export class BooxSettingTab extends PluginSettingTab {
       // Shown on every device: the paths are on the BOOX tablet, and vault sync
       // carries them there when it copies plugin settings.
       { type: "group", heading: "BOOX folders on the tablet", visible: () => s.source === "tablet", items: [
-        { name: "Where the plugin looks", searchable: false, desc: `Change these only if your BOOX device keeps its files elsewhere. Folders are relative to the BOOX data folder unless they start with "/". In database names, {account} stands for your BOOX account ID (share_user when signed out).${Platform.isAndroidApp ? " Tablet diagnostics in sync history show the folders and databases Obsidian finds." : " Only Obsidian on the tablet reads them; your vault sync must copy plugin settings for changes made here to reach the tablet."}` },
+        { name: "This device", searchable: false, render: setting => {
+          setting.setDesc("Checking what this device can see…");
+          void this.plugin.checkTabletDevice().then(({ ok, message }) => {
+            setting.setDesc(message);
+            setting.settingEl.toggleClass("boox-warning", !ok);
+          });
+        } },
+        { name: "Where the plugin looks", searchable: false, desc: `Change these only if your BOOX device keeps its files elsewhere. Folders are relative to the BOOX data folder unless they start with "/". In database names, {account} stands for your BOOX account ID (share_user when signed out).` },
         text("tabletRoot", "BOOX data folder", `Default: ${DEFAULT_LAYOUT.root}`, v => { if (!isTabletRoot(v)) throw new Error(`Enter an absolute folder path such as ${DEFAULT_LAYOUT.root}, without a trailing slash or ".." segments.`); }),
         tabletFolder("tabletDatabases", "Database folder", DEFAULT_LAYOUT.databases),
         tabletDatabase("tabletNotes", "Notes database", DEFAULT_LAYOUT.notes),
