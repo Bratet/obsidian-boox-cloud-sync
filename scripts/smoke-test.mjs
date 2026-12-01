@@ -24,6 +24,15 @@ try {
   assert.equal(await page.evaluate(() => window.plugin.settings.syncFolder), "BOOX");
   assert.match(await page.locator(".setting", { has: page.locator(".name", { hasText: /^Sync folder$/ }) }).locator(".error").textContent(), /relative to the vault root/);
   await page.screenshot({ path: `${dir}/settings.png`, fullPage: true });
+  // The tablet source shows the BOOX folder settings with a device warning.
+  await page.evaluate(() => { window.plugin.settings.source = "tablet"; window.settingTab.update(); });
+  const device = page.locator(".setting", { has: page.locator(".name", { hasText: /^This device$/ }) });
+  await device.locator(".desc", { hasText: "isn't the BOOX tablet" }).waitFor();
+  assert.ok(await device.evaluate(el => el.classList.contains("boox-warning")));
+  await page.getByLabel("Notes database", { exact: true }).fill("a/b"); await page.getByLabel("Notes database", { exact: true }).blur();
+  assert.equal(await page.evaluate(() => window.plugin.settings.tabletNotes), "{account}-NOTE_TREE.cblite2");
+  await page.screenshot({ path: `${dir}/tablet-folders.png`, fullPage: true });
+  await page.evaluate(() => { window.plugin.settings.source = "cloud"; window.settingTab.update(); });
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.getByLabel("Region", { exact: true }).selectOption("push");
   await page.getByLabel("BOOX account email", { exact: true }).fill("test@example.com");

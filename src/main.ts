@@ -3,7 +3,7 @@ import { parseSession, type Session } from "./credentials";
 import { safeFolder } from "./paths";
 import type { BooxSettings, Manifest } from "./types";
 import { BooxClient, type HttpTransport } from "./client";
-import { TabletSource, TabletUnavailableError, type TabletFiles } from "./tablet";
+import { TabletSource, TabletUnavailableError, resolveTabletPath, type TabletFiles } from "./tablet";
 import { tabletReport } from "./tablet-report";
 import { SyncHistory, type SyncRun } from "./sync-history";
 import { SyncLogModal } from "./sync-log-modal";
@@ -170,6 +170,20 @@ export default class BooxSyncPlugin extends Plugin {
     if (this.currentRun) this.history.add(this.currentRun, this.scrub(message), level);
   }
 
+  // Whether this device can use the BOOX folder settings: a warning when it
+  // isn't the tablet, or when Obsidian sees no databases where they point.
+  async checkTabletDevice(): Promise<{ ok: boolean; message: string }> {
+    if (!Platform.isAndroidApp) return { ok: false, message: `This device isn't the BOOX tablet: Obsidian is running on ${platformName()}, so it never reads these folders. Changes here only reach the tablet if your vault sync copies plugin settings, and they apply there at the next sync.` };
+    const layout = tabletLayout(this.settings), dir = resolveTabletPath(layout.root, layout.databases);
+    try {
+      const entries = await capacitorFiles().list(dir);
+      if (entries.length) return { ok: true, message: `This device shows ${entries.length} ${entries.length === 1 ? "entry" : "entries"} in ${dir}. Run tablet diagnostics in sync history to check that the database names below match them.` };
+      return { ok: false, message: `Obsidian sees nothing in ${dir} on this device. Either this isn't a BOOX tablet, Obsidian lacks "All files access", or the BOOX data folder and database folder below don't match this device.` };
+    } catch (e: unknown) {
+      return { ok: false, message: `Obsidian can't read ${dir} on this device: ${this.scrub(errorText(e))}` };
+    }
+  }
+
   async runTabletDiagnostics() {
     if (this.diagnosing || this.syncing) { new Notice(`BOOX: ${BUSY}`); return; }
     this.diagnosing = true;
@@ -263,7 +277,7 @@ export default class BooxSyncPlugin extends Plugin {
       this.history.add(run, triggerMessage);
       this.history.add(run, sourceMessage);
       if (this.settings.source === "tablet") {
-        const platform = Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : Platform.isLinux ? "Linux" : Platform.isIosApp ? "iOS" : "a non-Android device";
+        const platform = platformName();
         this.history.add(run, `Sync skipped: direct tablet access requires Android; this Obsidian instance is running on ${platform}.`);
         this.history.add(run, "No notes were read or exported. To sync here, select BOOX cloud in the plugin settings. Otherwise, sync on your BOOX tablet and use vault sync to bring the exports here.");
       } else {
@@ -344,6 +358,11 @@ export default class BooxSyncPlugin extends Plugin {
       await this.saveHistoryOrWarn();
     }
   }
+}
+
+// The OS this Obsidian runs on, for messages about the tablet source.
+function platformName(): string {
+  return Platform.isAndroidApp ? "Android" : Platform.isMacOS ? "macOS" : Platform.isWin ? "Windows" : Platform.isLinux ? "Linux" : Platform.isIosApp ? "iOS" : "a non-Android device";
 }
 
 // Files on the tablet's shared storage, through Obsidian mobile's Capacitor

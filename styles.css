@@ -3,3 +3,8 @@
   width: 100%;
   max-width: 100%;
 }
+
+/* Settings: a device that can't use the BOOX folder settings as they are. */
+.boox-warning .setting-item-description {
+  color: var(--text-warning);
+}
