@@ -33,4 +33,7 @@ describe("preference restoration", () => {
     const broken = restorePreferences({ tabletDatabases: "../couch", tabletNotes: "a/b.cblite2", tabletCalendar: "{account}{account}", tabletDocuments: "" }).settings;
     expect(broken).toMatchObject({ tabletDatabases: "couch", tabletNotes: DEFAULT_SETTINGS.tabletNotes, tabletCalendar: DEFAULT_SETTINGS.tabletCalendar, tabletDocuments: "document" });
   });
+  it("accepts the China server region", () => {
+    expect(restorePreferences({ region: "cn" }).settings.region).toBe("cn");
+  });
 });

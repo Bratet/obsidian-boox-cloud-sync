@@ -3,6 +3,8 @@ import type BooxSyncPlugin from "./main";
 import type { BooxSettings } from "./types";
 import { DEFAULT_LAYOUT, isDatabaseName, isTabletFolder, isTabletRoot } from "./tablet";
 import { ConnectModal } from "./connect-modal";
+import { HOSTS, REGION_LABELS } from "./client";
+import { isSupportedRegion } from "./credentials";
 import { safeFolder, nameFromTemplate, formatDate } from "./paths";
 
 export { DEFAULT_SETTINGS } from "./preferences";
@@ -23,6 +25,7 @@ export class BooxSettingTab extends PluginSettingTab {
   async setControlValue(key: string, value: unknown): Promise<void> {
     const s = this.plugin.settings as unknown as Record<string, unknown>;
     s[key] = key === "source" ? (value === "tablet" ? "tablet" : "cloud")
+      : key === "region" ? (isSupportedRegion(value) ? value : "eur")
       : FOLDERS[key] ? safeFolder(String(value).trim(), this.app.vault.configDir)
       : typeof value === "string" && key !== "highlightTemplate" ? value.trim() : value;
     try { await this.plugin.saveSettings(); } catch (e: unknown) { new Notice(`BOOX: could not save settings: ${message(e)}`); }
@@ -63,8 +66,14 @@ export class BooxSettingTab extends PluginSettingTab {
           setting.setDesc("In Android settings, give Obsidian \"All files access\": the BOOX apps keep notes in the hidden .ksync folder, outside the vault. Keep Obsidian unfrozen in the BOOX freeze settings. Open sync history to run tablet diagnostics.");
           setting.addButton(b => b.setButtonText("View sync history").onClick(() => this.plugin.showSyncHistory()));
         } },
+        { name: "Region",
+          desc: "The BOOX cloud server your tablet uses. Used by the manual bearer token below; disconnect first to change it.",
+          visible: () => s.source === "cloud",
+          // Sync uses the region saved with the login, so lock it while connected.
+          control: { type: "dropdown", key: "region", options: REGION_LABELS, defaultValue: "eur", disabled: () => syncing() || this.plugin.connected } },
         { name: "Connection", visible: () => s.source === "cloud", render: setting => {
-          setting.setDesc(this.plugin.connected ? `Connected as ${s.account?.email || s.account?.uid}`
+          const host = HOSTS[s.region || "eur"] ?? HOSTS.eur;
+          setting.setDesc(this.plugin.connected ? `Connected as ${s.account?.email || s.account?.uid} (${host})`
             : s.account ? `Not connected on this device: no saved login for ${s.account.email || s.account.uid} in this device's keychain. Select Connect again.`
             : "Not connected. Select Connect to sign in to your BOOX account.");
           setting.addButton(b => { connectButtons.push(b); b.setButtonText(s.account ? "Connect again" : "Connect").setDisabled(syncing()).onClick(() => new ConnectModal(this.app, this.plugin, () => this.update()).open()); });
@@ -72,6 +81,41 @@ export class BooxSettingTab extends PluginSettingTab {
             try { await this.plugin.disconnect(); } catch (e: unknown) { new Notice(`BOOX: could not disconnect: ${message(e)}`); }
             this.update();
           }); });
+        } },
+        { name: "Manual bearer token", visible: () => s.source === "cloud", render: setting => {
+          let rawToken = "";
+          let applying = false;
+          let applyButton!: ButtonComponent;
+          setting.setDesc("If code login doesn't work for your account (for example SMS or WeChat sign-in), paste a BOOX bearer token instead. Pick the region first. The README explains how to copy the token from the BOOX website. Stored in your system keychain.");
+          const apply = async () => {
+            if (applying || syncing()) return;
+            if (!rawToken.trim()) { new Notice("Enter a BOOX bearer token first."); return; }
+            applying = true;
+            applyButton.setButtonText("Applying…").setDisabled(true);
+            try {
+              await this.plugin.connectWithToken(this.plugin.settings.region || "eur", rawToken);
+              rawToken = "";
+              new Notice("BOOX connected with manual token.");
+              this.update();
+            } catch (e: unknown) {
+              new Notice(message(e));
+              applyButton.setButtonText("Apply token").setDisabled(syncing());
+            } finally {
+              applying = false;
+            }
+          };
+          setting.addText(t => {
+            t.inputEl.placeholder = "Paste bearer token";
+            t.inputEl.type = "password";
+            t.inputEl.autocomplete = "off";
+            t.onChange(v => { rawToken = v; });
+            t.inputEl.addEventListener("keydown", ev => { if (ev.key === "Enter") void apply(); });
+          });
+          setting.addButton(b => {
+            applyButton = b;
+            connectButtons.push(b);
+            b.setButtonText("Apply token").setDisabled(syncing()).onClick(() => apply());
+          });
         } },
         { name: "Sync status", searchable: false, render: setting => {
           let button!: ButtonComponent, wasSyncing = syncing();
