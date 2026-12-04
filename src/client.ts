@@ -10,7 +10,16 @@ export type HttpTransport = (req: HttpRequest) => Promise<HttpResponse>;
 export class BooxApiError extends Error {
   constructor(public status: number, message: string) { super(message); this.name = "BooxApiError"; }
 }
-export const HOSTS: Record<string, string> = { eur: "eur.boox.com", push: "push.boox.com" };
+export const HOSTS: Record<string, string> = {
+  eur: "eur.boox.com",
+  push: "push.boox.com",
+  cn: "send2boox.com",
+};
+export const REGION_LABELS: Record<string, string> = {
+  eur: "Europe (eur.boox.com)",
+  push: "Global (push.boox.com)",
+  cn: "China (send2boox.com)",
+};
 const xml = new XMLParser({ ignoreAttributes: true, parseTagValue: false, processEntities: true,
   isArray: name => name === "Contents" });
 const encodeKey = (s: string) => s.split("/").map(encodeURIComponent).join("/");
@@ -105,24 +114,30 @@ export class BooxClient {
     }
     return value;
   }
-  async sendCode(email: string): Promise<void> {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Enter a valid BOOX account email address.");
+  async sendCode(account: string): Promise<void> {
+    const normalized = account.trim();
+    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized);
+    const phone = normalized.replace(/[\s-]/g, "");
+    if (!isEmail && !/^\+?\d{6,15}$/.test(phone)) throw new Error("Enter a valid BOOX account email address or phone number.");
+    const mobi = isEmail ? normalized : phone;
     const what = "requesting a verification code";
-    const rejected = "BOOX rejected the request to send a verification code. Check the email address and region, then try again";
-    try { await this.api("users/sendVerifyCode", what, { mobi: email }, rejected); }
-    catch (e) { if (e instanceof BooxApiError && [404, 405].includes(e.status)) await this.api("users/sendMobileCode", what, { mobi: email }, rejected); else throw e; }
+    const rejected = "BOOX rejected the request to send a verification code. Check the email address or phone number and region, then try again";
+    try { await this.api("users/sendVerifyCode", what, { mobi }, rejected); }
+    catch (e) { if (e instanceof BooxApiError && [404, 405].includes(e.status)) await this.api("users/sendMobileCode", what, { mobi }, rejected); else throw e; }
   }
-  async login(email: string, code: string, region: string): Promise<Session> {
-    if (!/^\d{6}$/.test(code)) throw new Error("Enter the six-digit code from your email.");
-    const response = await this.api<{ token: string }>("users/signupByPhoneOrEmail", "verifying the code", { mobi: email, code },
+  async login(account: string, code: string, region: string): Promise<Session> {
+    if (!/^\d{6}$/.test(code)) throw new Error("Enter the six-digit verification code.");
+    const normalized = account.trim();
+    const mobi = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized) ? normalized : normalized.replace(/[\s-]/g, "");
+    const response = await this.api<{ token: string }>("users/signupByPhoneOrEmail", "verifying the code", { mobi, code },
       "BOOX rejected the verification code. Check that the code is current and the region matches your account, or request a new code");
     if (!response.data?.token) throw new Error("BOOX accepted the code but did not return a login session. Request a new code and try again.");
     this.token = response.data.token;
-    const account = await this.me();
-    return { region, email, uid: String(account.uid), token: this.token };
+    const profile = await this.me();
+    return { region, email: profile.email || normalized, uid: String(profile.uid), token: this.token };
   }
-  async me(): Promise<{ uid: string; email?: string }> {
-    const result = (await this.api<{ uid: string; email?: string }>("users/me", "reading your BOOX account")).data;
+  async me(): Promise<{ uid: string; email?: string; phone?: string; nickname?: string }> {
+    const result = (await this.api<{ uid: string; email?: string; phone?: string; nickname?: string }>("users/me", "reading your BOOX account")).data;
     if (!result?.uid) throw new Error("BOOX did not return an account ID while reading your BOOX account. Try again later; if this keeps happening, connect your BOOX account again in settings.");
     this.uid = String(result.uid); return result;
   }
@@ -180,7 +195,7 @@ export class BooxClient {
   private async oss(key: string, what: string, query = "", logicalBucket = "onyx-cloud", refresh = true): Promise<HttpResponse> {
     const credentials = await this.storageCredentials();
     const { buckets, sts } = credentials;
-    const info = buckets?.[logicalBucket];
+    const info = buckets?.[logicalBucket] ?? Object.values(buckets ?? {}).find(b => b.bucket === logicalBucket);
     if (!info?.bucket || !info?.aliEndpoint || !sts?.AccessKeySecret || !sts?.SecurityToken)
       throw new Error(`BOOX returned incomplete cloud storage settings for bucket "${logicalBucket}" while ${what}. Try again later.`);
     const endpoint = String(info.aliEndpoint).replace(/^https?:\/\//, "").replace(/\/$/, "");
