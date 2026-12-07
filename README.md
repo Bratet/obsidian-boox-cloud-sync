@@ -94,10 +94,22 @@ Folders are relative to the BOOX data folder unless they start with `/`. In data
 
 1. On the tablet, turn on BOOX cloud sync and let it finish uploading.
 2. Open **Settings → BOOX Notes Sync**, set **Read notes from** to **BOOX cloud**, and select **Connect**.
-3. Pick the region your tablet uses: **Europe** or **Global**.
-4. Enter your BOOX account email, select **Send code**, enter the six-digit code, then select **Connect and sync**.
+3. Pick the region your tablet uses: **Europe**, **Global** or **China**.
+4. Enter your BOOX account email or phone number, select **Send code**, enter the six-digit code, then select **Connect and sync**.
 
 The session is kept in your system keychain through Obsidian's secret storage, so syncing resumes after a restart. **Disconnect** removes it; your exported files stay.
+
+### Manual bearer token
+
+If code login doesn't work for your account (for example SMS or WeChat sign-in), you can paste a login token instead:
+
+1. In **Region**, pick the region your tablet uses.
+2. In a desktop browser, sign in to the BOOX website for that region (`eur.boox.com`, `push.boox.com` or `send2boox.com`).
+3. Open the browser's developer tools, go to the **Network** tab and reload the page.
+4. Select any request to `/api/1/`, find the `Authorization` request header, and copy the text after `Bearer `.
+5. Paste it in **Manual bearer token** and select **Apply token**.
+
+The token gives full access to your BOOX account, so don't share it. It is stored in your system keychain like a normal login. To change the region later, select **Disconnect** first.
 
 Connect on one device per vault. The keychain session isn't copied by vault sync, so your other devices stay idle and receive the exports through vault sync. Two connected devices would both write the same files, and vault sync could create conflict copies.
 
@@ -158,7 +170,7 @@ On Android, **Run tablet diagnostics** in the history window lists what Obsidian
 ## Privacy and network use
 
 - **This tablet**: no network requests. The plugin reads the BOOX apps' files in the tablet's `.ksync` folder, outside the vault. That is why it needs Android's **All files access**.
-- **BOOX cloud**: the plugin talks to the BOOX server for your region (`eur.boox.com` or `push.boox.com`) to sign in and list your notes, and downloads note files from BOOX's Alibaba OSS storage. Nothing is sent anywhere else.
+- **BOOX cloud**: the plugin talks to the BOOX server for your region (`eur.boox.com`, `push.boox.com` or `send2boox.com`) to sign in and list your notes, and downloads note files from BOOX's Alibaba OSS storage. Nothing is sent anywhere else.
 - No telemetry, no third-party services.
 - The BOOX session token is kept in Obsidian's secret storage (your system keychain), never in the plugin's `data.json`, so vault sync and backups don't copy it. Your account email and ID, and the plugin's preferences, are stored in `data.json`. Other plugins running in Obsidian can read secret storage.
 
